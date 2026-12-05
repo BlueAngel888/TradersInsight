@@ -24,7 +24,7 @@ describe("account classification and policy", () => {
   });
 });
 
-const policy = tradingPolicy("1", "demo", E());
+const policy = tradingPolicy("1", "demo", E({ MAX_RISK_PERCENT: "2" }));
 // EURUSD on a USD account: tick 0.00001 = $1 per lot.
 const m: MarketContext = { balance: 10_000, currency: "USD", bid: 1.1, ask: 1.10002, tickSize: 0.00001, lossTickValue: 1, minVolume: 0.01, maxVolume: 100, volumeStep: 0.01, digits: 5 };
 
@@ -91,5 +91,15 @@ describe("tokens", () => {
     const c = createHash("sha256").update(v).digest("base64url");
     expect(pkceOk(v, c)).toBe(true);
     expect(pkceOk("other", c)).toBe(false);
+  });
+});
+
+describe("tick value fallback", async () => {
+  const { tickValue } = await import("./tools");
+  it("uses contract size × tick size when the broker sends none", () => {
+    const spec = { symbol: "XAUUSD", tickSize: 0.01, minVolume: 0.01, maxVolume: 100, volumeStep: 0.01, digits: 2, contractSize: 100, profitCurrency: "USD" };
+    expect(tickValue(spec, { symbol: "XAUUSD", bid: 1, ask: 1 }, "USD")).toBe(1); // $1 per 0.01 per lot → $100 per $1 move
+    expect(tickValue(spec, { symbol: "XAUUSD", bid: 1, ask: 1, lossTickValue: 1.2 }, "USD")).toBe(1.2);
+    expect(tickValue(spec, { symbol: "XAUUSD", bid: 1, ask: 1 }, "EUR")).toBeUndefined();
   });
 });

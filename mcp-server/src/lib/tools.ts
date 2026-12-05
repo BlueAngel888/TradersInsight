@@ -21,16 +21,21 @@ import {
   sendTrade,
   TIMEFRAMES,
   type AccountContext,
+  type SymbolPrice,
+  type SymbolSpec,
   type Position,
   type Timeframe,
 } from "./metaapi";
 import { classifyAccount, tradingPolicy } from "./config";
 import { nonce, sign, verify } from "./tokens";
+import { strategyChecks, strategyConfig, sessionLabel, inSession, upcomingNews, DEFAULT_RISK_PERCENT, MIN_REWARD_RATIO, type CalendarEvent } from "./strategy";
+import { appliesTo, dayStart, propConfig, propStatus, propTradeErrors, PROP_TIMEZONE, type PropStatus } from "./prop";
 import {
   checkClose,
   checkModifyPosition,
   checkOpen,
   describeIntent,
+  moneyAtDistance,
   lotsForRisk,
   tradeBody,
   type Check,
@@ -58,15 +63,26 @@ const accountArg = z.string().describe("Contul: login MT5, id MetaApi sau o part
 const symbolArg = z.string().describe("Simbolul exact de la broker, ex. EURUSD, XAUUSD, US30.cash.");
 const tfArg = z.enum(TIMEFRAMES);
 
-async function marketContext(ctx: AccountContext, symbol: string): Promise<MarketContext> {
+/**
+ * Account-currency value of one tick for 1 lot. Brokers don't always send it;
+ * when the symbol is quoted in the account currency it is contract size × tick size.
+ */
+export function tickValue(spec: SymbolSpec, price: SymbolPrice, accountCurrency: string): number | undefined {
+  if (price.lossTickValue) return price.lossTickValue;
+  if (spec.contractSize && spec.profitCurrency && spec.profitCurrency === accountCurrency) return spec.contractSize * spec.tickSize;
+  return undefined;
+}
+
+async function marketContext(ctx: AccountContext, symbol: string, simulatedBalance?: number): Promise<MarketContext> {
   const [spec, price] = await Promise.all([getSpecification(ctx.ref, symbol), getPrice(ctx.ref, symbol)]);
   return {
-    balance: ctx.info.balance,
+    // With prop rules on, risk % is measured against the simulated account size.
+    balance: simulatedBalance ?? ctx.info.balance,
     currency: ctx.info.currency,
     bid: price.bid,
     ask: price.ask,
     tickSize: spec.tickSize,
-    lossTickValue: price.lossTickValue,
+    lossTickValue: tickValue(spec, price, ctx.info.currency),
     minVolume: spec.minVolume,
     maxVolume: spec.maxVolume,
     volumeStep: spec.volumeStep,
@@ -84,6 +100,72 @@ const snapshot = (p: Position): PositionSnapshot => ({
   takeProfit: p.takeProfit || undefined,
 });
 
+// ---------- Prop-firm rules (simulated FundedNext challenge) ----------
+
+interface PropContext {
+  status: PropStatus;
+  /** Loss if every open position/order (except `exclude`) hits its stop. */
+  openRisk: (excludePositionId?: string) => number;
+  positions: Position[];
+}
+
+async function propContext(ctx: AccountContext): Promise<PropContext | null> {
+  const cfg = propConfig();
+  if (!cfg || !appliesTo(cfg, ctx.ref.login || ctx.info.login)) return null;
+  const now = new Date();
+  const today = dayStart(now);
+  const since = cfg.startDate ? new Date(`${cfg.startDate}T00:00:00Z`) : new Date(now.getTime() - 90 * 86_400_000);
+  const [positions, orders, deals] = await Promise.all([getPositions(ctx.ref), getOrders(ctx.ref), getDeals(ctx.ref, since < today ? since : today, now)]);
+  const net = (d: (typeof deals)[number]) => (d.profit ?? 0) + (d.swap ?? 0) + (d.commission ?? 0);
+  const todays = deals.filter((d) => new Date(d.time) >= today);
+  const day = (t: string) => new Intl.DateTimeFormat("en-CA", { timeZone: PROP_TIMEZONE }).format(new Date(t));
+  const tradingDays = new Set(
+    deals.filter((d) => new Date(d.time) >= since && d.entryType?.startsWith("DEAL_ENTRY_OUT") && net(d) !== 0).map((d) => day(d.time)),
+  ).size;
+
+  // Money at risk per open position/order, priced per symbol.
+  const symbols = [...new Set([...positions.map((p) => p.symbol), ...orders.map((o) => o.symbol)])];
+  const prices = Object.fromEntries(
+    await Promise.all(symbols.map(async (sym) => [sym, await Promise.all([getSpecification(ctx.ref, sym), getPrice(ctx.ref, sym)])] as const)),
+  );
+  const riskOf = (sym: string, from: number | undefined, sl: number | undefined, volume: number, buy: boolean) => {
+    if (!sl) return Infinity;
+    const [spec, price] = prices[sym];
+    const start = from ?? (buy ? price.bid : price.ask);
+    if (buy ? sl >= start : sl <= start) return 0; // stop already locks in profit
+    return moneyAtDistance(start, sl, volume, { tickSize: spec.tickSize, lossTickValue: tickValue(spec, price, ctx.info.currency) }) ?? Infinity;
+  };
+  const posRisk = positions.map((p) => ({ id: p.id, risk: riskOf(p.symbol, undefined, p.stopLoss, p.volume, p.type !== "POSITION_TYPE_SELL") }));
+  const ordRisk = orders.reduce((s, o) => s + riskOf(o.symbol, o.openPrice, o.stopLoss, o.currentVolume ?? o.volume ?? 0, o.type.includes("BUY")), 0);
+  const openRisk = (exclude?: string) => posRisk.filter((x) => x.id !== exclude).reduce((s, x) => s + x.risk, 0) + ordRisk;
+
+  const status = propStatus(cfg, {
+    balance: ctx.info.balance,
+    equity: ctx.info.equity,
+    balanceChangeToday: todays.filter((d) => d.type === "DEAL_TYPE_BALANCE" || d.entryType?.startsWith("DEAL_ENTRY_OUT")).reduce((s, d) => s + net(d), 0),
+    tradesToday: todays.filter((d) => d.entryType === "DEAL_ENTRY_IN").length,
+    openRisk: openRisk(),
+    tradingDays,
+  });
+  return { status, openRisk, positions };
+}
+
+// ---------- Economic calendar (high-impact news filter) ----------
+
+const CALENDAR_URL = "https://nfs.faireconomy.media/ff_calendar_thisweek.json";
+
+/** This week's calendar, cached for an hour. null when the feed is unreachable. */
+async function loadCalendar(): Promise<CalendarEvent[] | null> {
+  try {
+    const res = await fetch(CALENDAR_URL, { next: { revalidate: 3600 }, signal: AbortSignal.timeout(5000) } as RequestInit);
+    if (!res.ok) return null;
+    const data = (await res.json()) as CalendarEvent[];
+    return Array.isArray(data) ? data : null;
+  } catch {
+    return null;
+  }
+}
+
 interface Prepared {
   ctx: AccountContext;
   check: Check;
@@ -95,17 +177,39 @@ async function prepare(accountQuery: string, intent: TradeIntent): Promise<Prepa
   const ctx = await accountContext(accountQuery);
   if (!ctx.policy.tradingAllowed) return { ctx, check: { errors: [ctx.policy.reason], warnings: [] } };
 
+  const prop = await propContext(ctx);
   switch (intent.action) {
     case "open": {
-      const m = await marketContext(ctx, intent.symbol);
-      return { ctx, symbol: intent.symbol, check: checkOpen(intent, m, ctx.policy) };
+      const m = await marketContext(ctx, intent.symbol, prop?.status.balance);
+      const check = checkOpen(intent, m, ctx.policy);
+      if (prop) check.errors.push(...propTradeErrors(prop.status, prop.openRisk(), check.riskMoney ?? (intent.stopLoss ? undefined : Infinity), true));
+      const rules = strategyChecks(strategyConfig(), {
+        symbol: intent.symbol,
+        entry: check.entry,
+        stopLoss: intent.stopLoss,
+        takeProfit: intent.takeProfit,
+        now: new Date(),
+        calendar: await loadCalendar(),
+        day: prop
+          ? { startOfDayBalance: prop.status.daily.startOfDayBalance, equity: prop.status.equity, accountSize: prop.status.accountSize, openRisk: prop.openRisk(), newRisk: check.riskMoney }
+          : undefined,
+      });
+      check.errors.push(...rules.errors);
+      check.warnings.push(...rules.warnings);
+      return { ctx, symbol: intent.symbol, check };
     }
     case "modify_position":
     case "close_position": {
-      const pos = (await getPositions(ctx.ref)).find((p) => p.id === intent.positionId);
+      const pos = (prop?.positions ?? (await getPositions(ctx.ref))).find((p) => p.id === intent.positionId);
       if (!pos) return { ctx, check: { errors: [`Nu există poziția ${intent.positionId} pe acest cont.`], warnings: [] } };
-      const m = await marketContext(ctx, pos.symbol);
+      const m = await marketContext(ctx, pos.symbol, prop?.status.balance);
       const check = intent.action === "modify_position" ? checkModifyPosition(intent, snapshot(pos), m, ctx.policy) : checkClose(intent, snapshot(pos), m);
+      if (prop && intent.action === "modify_position" && intent.stopLoss !== undefined) {
+        const buy = pos.type !== "POSITION_TYPE_SELL";
+        const current = buy ? m.bid : m.ask;
+        const loss = (buy ? intent.stopLoss < current : intent.stopLoss > current) ? (moneyAtDistance(current, intent.stopLoss, pos.volume, m) ?? Infinity) : 0;
+        check.errors.push(...propTradeErrors(prop.status, prop.openRisk(pos.id), loss, false).filter((e) => !e.startsWith("Limita") && !e.startsWith("Pierderea")));
+      }
       return { ctx, check, symbol: pos.symbol, positionVolume: pos.volume };
     }
     case "modify_order":
@@ -123,6 +227,7 @@ async function prepare(accountQuery: string, intent: TradeIntent): Promise<Prepa
 
 // Florin's strategy: 4H + 1H trend agree → doji that swept liquidity on 5/10/15m →
 // strong move away from it → limit entry at the Fibonacci retracement.
+// Risk, session, news and daily-stop rules (from Andrew NFX) live in ./strategy.
 const STRATEGY = { ltfs: ["5m", "10m", "15m"] as Timeframe[], fibLevel: 0.768 };
 
 type Loader = (tf: Timeframe) => Promise<Awaited<ReturnType<typeof getCandles>>>;
@@ -163,7 +268,15 @@ const INSTRUCTIONS = `Server MT5 (MetaApi) pentru conturile lui Florin: demo, ca
 Reguli:
 - Răspunde în română.
 - Pentru orice tranzacție: întâi preview_trade, arată-i utilizatorului rezumatul (cont, simbol, direcție, volum, SL, TP, risc în bani și %), apoi cere-i confirmarea explicită. Doar după ce scrie „da”/„confirm” apelezi execute_trade cu codul primit. Nu executa niciodată din proprie inițiativă și nu reutiliza un cod vechi.
-- Conturile cash și funded sunt doar-citire dacă nu sunt permise explicit pe server. Nu încerca să ocolești asta.
+- Pe conturile cu reguli FundedNext (get_prop_status) verifică limitele înainte de orice propunere și nu propune risc care le-ar încălca.\n- Conturile cash și funded sunt doar-citire dacă nu sunt permise explicit pe server. Nu încerca să ocolești asta.
+- Strategia (Florin + reguli de risc Andrew NFX), aplicată la orice propunere:
+  1. Trend 4H și 1H în aceeași direcție.
+  2. Doji care a luat lichiditatea pe 5m/10m/15m, urmat de o mișcare mare (scan_setups).
+  3. Ordin limit la Fibonacci 0.768, SL dincolo de doji.
+  4. Două jumătăți de volum: TP1 la 1:2 și TP2 la 1:3. După TP1 propune mutarea SL-ului celei de-a doua la break-even. Minim 1:${MIN_REWARD_RATIO}.
+  5. Risc total pe setup ${DEFAULT_RISK_PERCENT}% din cont (fiecare jumătate ${DEFAULT_RISK_PERCENT / 2}%). Stop pe zi la -1%.
+  6. Tranzacții noi doar în sesiunea New York (implicit 08:30–11:30 ora New York) și nu cu 15 min înainte/după știri importante pe monedele simbolului.
+  Serverul blochează în preview_trade ce încalcă 5–6; nu încerca să le ocolești.
 - Analiza e informativă, nu sfat financiar. Menționează riscul.`;
 
 export function buildServer(): McpServer {
@@ -422,7 +535,40 @@ export function buildServer(): McpServer {
             }
           }),
         );
-        return { strategy: `4H+1H${requireDaily ? "+D1" : ""} aliniat → doji pe ${timeframes.join("/")} → intrare la fib ${fibLevel}`, results, note: "Estimări algoritmice, nu sfat financiar." };
+        const sc = strategyConfig();
+        const now = new Date();
+        const calendar = await loadCalendar();
+        return {
+          strategy: `4H+1H${requireDaily ? "+D1" : ""} aliniat → doji pe ${timeframes.join("/")} → intrare la fib ${fibLevel}; 2 jumătăți cu TP 1:2 și 1:3; risc ${DEFAULT_RISK_PERCENT}% pe setup`,
+          session: { window: sessionLabel(sc), openNow: inSession(sc, now) },
+          highImpactNews24h: calendar ? Object.fromEntries(symbols.map((s) => [s, upcomingNews(calendar, s, now).map((e) => `${e.date} ${e.country} ${e.title}`)])) : "calendar indisponibil",
+          results,
+          note: "Estimări algoritmice, nu sfat financiar.",
+        };
+      }),
+  );
+
+  server.registerTool(
+    "get_prop_status",
+    {
+      title: "Situația față de regulile FundedNext",
+      description:
+        "Pentru conturile cu reguli de prop firm (PROP_RULES): cât mai ai până la limita zilnică și cea maximă, riscul deschis față de limita de 3%, progresul spre ținta de profit, zile de tranzacționare și tranzacții azi. Folosește-l înainte de orice propunere de tranzacție pe un astfel de cont.",
+      inputSchema: { account: accountArg },
+      annotations: { readOnlyHint: true },
+    },
+    ({ account }) =>
+      safely(async () => {
+        const ctx = await accountContext(account);
+        const prop = await propContext(ctx);
+        if (!prop) return "Pe acest cont nu sunt active reguli de prop firm (PROP_RULES nu e setat sau login-ul nu e în PROP_LOGINS).";
+        const open = prop.openRisk();
+        return {
+          account: accountLabel(ctx),
+          ...prop.status,
+          openRisk: Number.isFinite(open) ? Math.round(open * 100) / 100 : "necunoscut: există poziții fără SL",
+          note: "Limita zilnică se resetează la 00:00 ora serverului FundedNext (GMT+2, vara GMT+3).",
+        };
       }),
   );
 
@@ -444,7 +590,8 @@ export function buildServer(): McpServer {
     ({ account, symbol, entryPrice, stopLoss, riskPercent, side }) =>
       safely(async () => {
         const ctx = await accountContext(account);
-        const m = await marketContext(ctx, symbol);
+        const prop = await propContext(ctx);
+        const m = await marketContext(ctx, symbol, prop?.status.balance);
         const entry = entryPrice ?? (side === "sell" || (!side && stopLoss > m.bid) ? m.bid : m.ask);
         const lots = lotsForRisk(riskPercent, entry, stopLoss, m);
         if (lots === undefined) throw new Error("Brokerul nu trimite valoarea tick-ului pentru acest simbol; nu pot calcula lotul.");
@@ -502,7 +649,8 @@ export function buildServer(): McpServer {
             if (volume === undefined) {
               if (a.riskPercent === undefined || a.stopLoss === undefined) throw new Error("Dă volume, sau riskPercent împreună cu stopLoss.");
               const ctx = await accountContext(a.account);
-              const m = await marketContext(ctx, a.symbol);
+              const prop = await propContext(ctx);
+              const m = await marketContext(ctx, a.symbol, prop?.status.balance);
               const entry = a.orderType === "market" ? (a.side === "buy" ? m.ask : m.bid) : a.entryPrice;
               if (entry === undefined) throw new Error("Ordinele limit/stop au nevoie de entryPrice.");
               volume = lotsForRisk(a.riskPercent, entry, a.stopLoss, m);

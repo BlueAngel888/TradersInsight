@@ -211,6 +211,7 @@ export interface SymbolSpec {
   maxVolume: number;
   volumeStep: number;
   contractSize?: number;
+  profitCurrency?: string;
   digits: number;
   stopsLevel?: number;
   description?: string;

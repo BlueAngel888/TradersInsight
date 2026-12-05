@@ -11,7 +11,7 @@
 //                      plain demo accounts, e.g. a cash or funded account.
 //   READONLY_LOGINS    Comma-separated MT5 logins that may never trade.
 //   MAX_LOT            Largest volume per order (default 1).
-//   MAX_RISK_PERCENT   Largest loss at the stop, as % of balance (default 2).
+//   MAX_RISK_PERCENT   Largest loss at the stop per order, as % of balance (default 0.5).
 //   REQUIRE_STOP_LOSS  "false" allows orders without a stop loss (default true).
 
 import { createHash } from "node:crypto";
@@ -50,7 +50,7 @@ export function env(source: Record<string, string | undefined> = process.env) {
     tradingLogins: list(source.TRADING_LOGINS),
     readonlyLogins: list(source.READONLY_LOGINS),
     maxLot: num(source.MAX_LOT, 1),
-    maxRiskPercent: num(source.MAX_RISK_PERCENT, 2),
+    maxRiskPercent: num(source.MAX_RISK_PERCENT, 0.5),
     requireStopLoss: (source.REQUIRE_STOP_LOSS ?? "true").toLowerCase() !== "false",
   };
 }
