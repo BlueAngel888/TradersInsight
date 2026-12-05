@@ -21,6 +21,8 @@ import {
   sendTrade,
   TIMEFRAMES,
   type AccountContext,
+  type SymbolPrice,
+  type SymbolSpec,
   type Position,
   type Timeframe,
 } from "./metaapi";
@@ -60,6 +62,16 @@ const accountArg = z.string().describe("Contul: login MT5, id MetaApi sau o part
 const symbolArg = z.string().describe("Simbolul exact de la broker, ex. EURUSD, XAUUSD, US30.cash.");
 const tfArg = z.enum(TIMEFRAMES);
 
+/**
+ * Account-currency value of one tick for 1 lot. Brokers don't always send it;
+ * when the symbol is quoted in the account currency it is contract size × tick size.
+ */
+export function tickValue(spec: SymbolSpec, price: SymbolPrice, accountCurrency: string): number | undefined {
+  if (price.lossTickValue) return price.lossTickValue;
+  if (spec.contractSize && spec.profitCurrency && spec.profitCurrency === accountCurrency) return spec.contractSize * spec.tickSize;
+  return undefined;
+}
+
 async function marketContext(ctx: AccountContext, symbol: string, simulatedBalance?: number): Promise<MarketContext> {
   const [spec, price] = await Promise.all([getSpecification(ctx.ref, symbol), getPrice(ctx.ref, symbol)]);
   return {
@@ -69,7 +81,7 @@ async function marketContext(ctx: AccountContext, symbol: string, simulatedBalan
     bid: price.bid,
     ask: price.ask,
     tickSize: spec.tickSize,
-    lossTickValue: price.lossTickValue,
+    lossTickValue: tickValue(spec, price, ctx.info.currency),
     minVolume: spec.minVolume,
     maxVolume: spec.maxVolume,
     volumeStep: spec.volumeStep,
@@ -120,7 +132,7 @@ async function propContext(ctx: AccountContext): Promise<PropContext | null> {
     const [spec, price] = prices[sym];
     const start = from ?? (buy ? price.bid : price.ask);
     if (buy ? sl >= start : sl <= start) return 0; // stop already locks in profit
-    return moneyAtDistance(start, sl, volume, { tickSize: spec.tickSize, lossTickValue: price.lossTickValue }) ?? Infinity;
+    return moneyAtDistance(start, sl, volume, { tickSize: spec.tickSize, lossTickValue: tickValue(spec, price, ctx.info.currency) }) ?? Infinity;
   };
   const posRisk = positions.map((p) => ({ id: p.id, risk: riskOf(p.symbol, undefined, p.stopLoss, p.volume, p.type !== "POSITION_TYPE_SELL") }));
   const ordRisk = orders.reduce((s, o) => s + riskOf(o.symbol, o.openPrice, o.stopLoss, o.currentVolume ?? o.volume ?? 0, o.type.includes("BUY")), 0);

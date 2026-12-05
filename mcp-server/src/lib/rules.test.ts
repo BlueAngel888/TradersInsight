@@ -93,3 +93,13 @@ describe("tokens", () => {
     expect(pkceOk("other", c)).toBe(false);
   });
 });
+
+describe("tick value fallback", async () => {
+  const { tickValue } = await import("./tools");
+  it("uses contract size × tick size when the broker sends none", () => {
+    const spec = { symbol: "XAUUSD", tickSize: 0.01, minVolume: 0.01, maxVolume: 100, volumeStep: 0.01, digits: 2, contractSize: 100, profitCurrency: "USD" };
+    expect(tickValue(spec, { symbol: "XAUUSD", bid: 1, ask: 1 }, "USD")).toBe(1); // $1 per 0.01 per lot → $100 per $1 move
+    expect(tickValue(spec, { symbol: "XAUUSD", bid: 1, ask: 1, lossTickValue: 1.2 }, "USD")).toBe(1.2);
+    expect(tickValue(spec, { symbol: "XAUUSD", bid: 1, ask: 1 }, "EUR")).toBeUndefined();
+  });
+});
