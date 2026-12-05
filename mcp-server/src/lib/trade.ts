@@ -8,11 +8,31 @@ export type Side = "buy" | "sell";
 export type OrderType = "market" | "limit" | "stop";
 
 export type TradeIntent =
-  | { action: "open"; symbol: string; side: Side; orderType: OrderType; volume: number; entryPrice?: number; stopLoss?: number; takeProfit?: number; comment?: string }
+  | { action: "open"; symbol: string; side: Side; orderType: OrderType; volume: number; entryPrice?: number; stopLoss?: number; takeProfit?: number; comment?: string; trailing?: TrailingStep[] }
   | { action: "modify_position"; positionId: string; stopLoss?: number; takeProfit?: number }
   | { action: "modify_order"; orderId: string; entryPrice?: number; stopLoss?: number; takeProfit?: number }
   | { action: "close_position"; positionId: string; volume?: number }
   | { action: "cancel_order"; orderId: string };
+
+/** Once price reaches `threshold`, MetaApi moves the stop to `stopLoss` (absolute prices). */
+export interface TrailingStep {
+  threshold: number;
+  stopLoss: number;
+}
+
+/**
+ * Stepped trailing stop in R (R = entry→SL distance): at +1R the stop goes to
+ * break-even, then it follows 1R behind price every 0.5R until the target.
+ */
+export function rTrailing(side: Side, entry: number, stopLoss: number, maxR = 3, digits = 5): TrailingStep[] {
+  const r = Math.abs(entry - stopLoss);
+  const dir = side === "buy" ? 1 : -1;
+  const steps: TrailingStep[] = [];
+  if (!(r > 0)) return steps;
+  for (let k = 1; k < maxR - 1e-9; k += 0.5)
+    steps.push({ threshold: round(entry + dir * k * r, digits), stopLoss: round(entry + dir * (k - 1) * r, digits) });
+  return steps;
+}
 
 export interface MarketContext {
   balance: number;
@@ -188,6 +208,7 @@ export function tradeBody(t: TradeIntent, clientId: string): Record<string, unkn
         // MT5 comments are short; MetaApi shares the field with clientId.
         comment: t.comment?.slice(0, 12),
         clientId,
+        trailingStopLoss: t.trailing?.length ? { threshold: { thresholds: t.trailing, units: "ABSOLUTE_PRICE" } } : undefined,
       });
     }
     case "modify_position":
@@ -211,7 +232,8 @@ export function describeIntent(t: TradeIntent): string {
   switch (t.action) {
     case "open": {
       const kind = t.orderType === "market" ? "MARKET" : `${t.orderType.toUpperCase()} la ${t.entryPrice}`;
-      return `${t.side.toUpperCase()} ${t.volume} ${t.symbol} ${kind}, SL ${t.stopLoss ?? "—"}, TP ${t.takeProfit ?? "—"}`;
+      const trail = t.trailing?.length ? `, trailing: la ${t.trailing[0].threshold} SL → ${t.trailing[0].stopLoss} (break-even), apoi urmează prețul la 1R în pași de 0,5R` : "";
+      return `${t.side.toUpperCase()} ${t.volume} ${t.symbol} ${kind}, SL ${t.stopLoss ?? "—"}, TP ${t.takeProfit ?? "—"}${trail}`;
     }
     case "modify_position":
       return `Modific poziția ${t.positionId}: SL ${t.stopLoss ?? "neschimbat"}, TP ${t.takeProfit ?? "neschimbat"}`;

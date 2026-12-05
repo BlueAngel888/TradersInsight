@@ -42,6 +42,8 @@ import {
   type MarketContext,
   type PositionSnapshot,
   type TradeIntent,
+  type TrailingStep,
+  rTrailing,
 } from "./trade";
 
 const CONFIRM_TTL_MS = 10 * 60_000;
@@ -273,8 +275,8 @@ Reguli:
   1. Trend 4H și 1H în aceeași direcție.
   2. Doji care a luat lichiditatea pe 5m/10m/15m, urmat de o mișcare mare (scan_setups).
   3. Ordin limit la Fibonacci 0.768, SL dincolo de doji.
-  4. Două jumătăți de volum: TP1 la 1:2 și TP2 la 1:3. După TP1 propune mutarea SL-ului celei de-a doua la break-even. Minim 1:${MIN_REWARD_RATIO}.
-  5. Risc total pe setup ${DEFAULT_RISK_PERCENT}% din cont (fiecare jumătate ${DEFAULT_RISK_PERCENT / 2}%). Stop pe zi la -1%.
+  4. Un singur ordin cu TP la 1:3 și trailing stop (implicit în preview_trade): la +1R SL la break-even, apoi SL urmează prețul la 1R în pași de 0,5R. Minim 1:${MIN_REWARD_RATIO}.
+  5. Risc pe setup ${DEFAULT_RISK_PERCENT}% din cont. Stop pe zi la -1%.
   6. Tranzacții noi doar în sesiunea New York (implicit 08:30–11:30 ora New York) și nu cu 15 min înainte/după știri importante pe monedele simbolului.
   Serverul blochează în preview_trade ce încalcă 5–6; nu încerca să le ocolești.
 - Analiza e informativă, nu sfat financiar. Menționează riscul.`;
@@ -539,7 +541,7 @@ export function buildServer(): McpServer {
         const now = new Date();
         const calendar = await loadCalendar();
         return {
-          strategy: `4H+1H${requireDaily ? "+D1" : ""} aliniat → doji pe ${timeframes.join("/")} → intrare la fib ${fibLevel}; 2 jumătăți cu TP 1:2 și 1:3; risc ${DEFAULT_RISK_PERCENT}% pe setup`,
+          strategy: `4H+1H${requireDaily ? "+D1" : ""} aliniat → doji pe ${timeframes.join("/")} → intrare la fib ${fibLevel}; TP 1:3 cu trailing de la +1R; risc ${DEFAULT_RISK_PERCENT}% pe setup`,
           session: { window: sessionLabel(sc), openNow: inSession(sc, now) },
           highImpactNews24h: calendar ? Object.fromEntries(symbols.map((s) => [s, upcomingNews(calendar, s, now).map((e) => `${e.date} ${e.country} ${e.title}`)])) : "calendar indisponibil",
           results,
@@ -628,6 +630,7 @@ export function buildServer(): McpServer {
     positionId: z.string().optional().describe("Pentru modify_position / close_position."),
     orderId: z.string().optional().describe("Pentru modify_order / cancel_order."),
     comment: z.string().max(12).optional(),
+    trailing: z.boolean().default(true).describe("Pentru open: trailing stop pe serverul MetaApi. La +1R SL la break-even, apoi SL urmează prețul la 1R distanță, în pași de 0,5R, până la TP."),
   };
 
   server.registerTool(
@@ -656,7 +659,15 @@ export function buildServer(): McpServer {
               volume = lotsForRisk(a.riskPercent, entry, a.stopLoss, m);
               if (!volume) throw new Error("Nu pot calcula volumul din risc pentru acest simbol, sau iese sub volumul minim. Dă volume direct.");
             }
-            intent = { action: "open", symbol: a.symbol, side: a.side, orderType: a.orderType, volume, entryPrice: a.entryPrice, stopLoss: a.stopLoss, takeProfit: a.takeProfit, comment: a.comment };
+            let trailing: TrailingStep[] | undefined;
+            if (a.trailing && a.stopLoss !== undefined) {
+              const ctx = await accountContext(a.account);
+              const m = await marketContext(ctx, a.symbol);
+              const entry = a.orderType === "market" ? (a.side === "buy" ? m.ask : m.bid) : a.entryPrice;
+              const target = entry !== undefined && a.takeProfit !== undefined ? Math.abs(a.takeProfit - entry) / Math.abs(entry - a.stopLoss) : 3;
+              if (entry !== undefined) trailing = rTrailing(a.side, entry, a.stopLoss, target, m.digits);
+            }
+            intent = { action: "open", symbol: a.symbol, side: a.side, orderType: a.orderType, volume, entryPrice: a.entryPrice, stopLoss: a.stopLoss, takeProfit: a.takeProfit, comment: a.comment, trailing };
             break;
           }
           case "modify_position":
