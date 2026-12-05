@@ -16,6 +16,7 @@ Merge și din aplicația Claude de pe iPhone, pentru că rulează pe Vercel.
 | `get_candles` | Lumânări OHLCV brute |
 | `analyze_market` | Trend SMC (BOS/CHoCH), premium/discount, order blocks, FVG, EMA 20/50/200, RSI, ATR, volume profile, suport/rezistență |
 | `scan_setups` | Strategia ta pe mai multe simboluri: trend 4H + 1H aliniat → doji care ia lichiditatea pe 5m/10m/15m → mișcare mare → ordin limit la retragerea Fibonacci (implicit 0.768, se poate schimba), SL după doji, TP 1:2 / 1:3 |
+| `get_prop_status` | Situația față de regulile FundedNext: cât mai ai până la limita zilnică și cea maximă, risc deschis vs 3%, progres spre țintă |
 | `calculate_position_size` | Lotul pentru un risc în % la un stop dat |
 | `deploy_account` | Pornește un cont oprit în MetaApi |
 | `preview_trade` | **Pasul 1**: verifică tranzacția și arată riscul. Nu trimite nimic. |
@@ -35,6 +36,20 @@ Merge și din aplicația Claude de pe iPhone, pentru că rulează pe Vercel.
 - **Parolă**: doar cine știe `MCP_PASSWORD` poate conecta un client.
 - Cel mai sigur pentru un cont pe care vrei doar să-l urmărești: adaugă-l în MetaApi cu
   **parola de investitor** (read-only). Atunci nici MetaApi nu poate tranzacționa pe el.
+
+## Reguli FundedNext pe orice cont (simulare)
+
+Cu variabilele de mai jos, serverul aplică regulile unui challenge FundedNext pe contul ales (de exemplu un demo) și **refuză** orice tranzacție care, dacă toate stopurile s-ar atinge, ar trece de limita zilnică, de pierderea maximă sau de riscul total de 3%. Refuză și a 201-a tranzacție din zi.
+
+| Nume | Exemplu | Ce face |
+|---|---|---|
+| `PROP_RULES` | `2step` | `2step` (țintă 8%/5%, 5% zilnic, 10% maxim), `1step`, `lite`, `funded` |
+| `PROP_ACCOUNT_SIZE` | `100000` | Mărimea contului pe care se calculează procentele |
+| `PROP_START_BALANCE` | `100000` | Soldul real de start. Diferit de mărime = simulezi alt cont (ex. 200k pe un demo de 100k) |
+| `PROP_LOGINS` | `116714995` | Doar pe aceste conturi (gol = toate) |
+| `PROP_START_DATE` | `2026-12-05` | De când se numără zilele de tranzacționare |
+
+Limita zilnică se resetează la 00:00 ora serverului FundedNext (GMT+2, vara GMT+3) și include profitul închis în aceeași zi.
 
 ## Variabile de mediu (Vercel → Settings → Environment Variables)
 

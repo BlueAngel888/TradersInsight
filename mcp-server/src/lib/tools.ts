@@ -26,11 +26,13 @@ import {
 } from "./metaapi";
 import { classifyAccount, tradingPolicy } from "./config";
 import { nonce, sign, verify } from "./tokens";
+import { appliesTo, dayStart, propConfig, propStatus, propTradeErrors, PROP_TIMEZONE, type PropStatus } from "./prop";
 import {
   checkClose,
   checkModifyPosition,
   checkOpen,
   describeIntent,
+  moneyAtDistance,
   lotsForRisk,
   tradeBody,
   type Check,
@@ -58,10 +60,11 @@ const accountArg = z.string().describe("Contul: login MT5, id MetaApi sau o part
 const symbolArg = z.string().describe("Simbolul exact de la broker, ex. EURUSD, XAUUSD, US30.cash.");
 const tfArg = z.enum(TIMEFRAMES);
 
-async function marketContext(ctx: AccountContext, symbol: string): Promise<MarketContext> {
+async function marketContext(ctx: AccountContext, symbol: string, simulatedBalance?: number): Promise<MarketContext> {
   const [spec, price] = await Promise.all([getSpecification(ctx.ref, symbol), getPrice(ctx.ref, symbol)]);
   return {
-    balance: ctx.info.balance,
+    // With prop rules on, risk % is measured against the simulated account size.
+    balance: simulatedBalance ?? ctx.info.balance,
     currency: ctx.info.currency,
     bid: price.bid,
     ask: price.ask,
@@ -84,6 +87,56 @@ const snapshot = (p: Position): PositionSnapshot => ({
   takeProfit: p.takeProfit || undefined,
 });
 
+// ---------- Prop-firm rules (simulated FundedNext challenge) ----------
+
+interface PropContext {
+  status: PropStatus;
+  /** Loss if every open position/order (except `exclude`) hits its stop. */
+  openRisk: (excludePositionId?: string) => number;
+  positions: Position[];
+}
+
+async function propContext(ctx: AccountContext): Promise<PropContext | null> {
+  const cfg = propConfig();
+  if (!cfg || !appliesTo(cfg, ctx.ref.login || ctx.info.login)) return null;
+  const now = new Date();
+  const today = dayStart(now);
+  const since = cfg.startDate ? new Date(`${cfg.startDate}T00:00:00Z`) : new Date(now.getTime() - 90 * 86_400_000);
+  const [positions, orders, deals] = await Promise.all([getPositions(ctx.ref), getOrders(ctx.ref), getDeals(ctx.ref, since < today ? since : today, now)]);
+  const net = (d: (typeof deals)[number]) => (d.profit ?? 0) + (d.swap ?? 0) + (d.commission ?? 0);
+  const todays = deals.filter((d) => new Date(d.time) >= today);
+  const day = (t: string) => new Intl.DateTimeFormat("en-CA", { timeZone: PROP_TIMEZONE }).format(new Date(t));
+  const tradingDays = new Set(
+    deals.filter((d) => new Date(d.time) >= since && d.entryType?.startsWith("DEAL_ENTRY_OUT") && net(d) !== 0).map((d) => day(d.time)),
+  ).size;
+
+  // Money at risk per open position/order, priced per symbol.
+  const symbols = [...new Set([...positions.map((p) => p.symbol), ...orders.map((o) => o.symbol)])];
+  const prices = Object.fromEntries(
+    await Promise.all(symbols.map(async (sym) => [sym, await Promise.all([getSpecification(ctx.ref, sym), getPrice(ctx.ref, sym)])] as const)),
+  );
+  const riskOf = (sym: string, from: number | undefined, sl: number | undefined, volume: number, buy: boolean) => {
+    if (!sl) return Infinity;
+    const [spec, price] = prices[sym];
+    const start = from ?? (buy ? price.bid : price.ask);
+    if (buy ? sl >= start : sl <= start) return 0; // stop already locks in profit
+    return moneyAtDistance(start, sl, volume, { tickSize: spec.tickSize, lossTickValue: price.lossTickValue }) ?? Infinity;
+  };
+  const posRisk = positions.map((p) => ({ id: p.id, risk: riskOf(p.symbol, undefined, p.stopLoss, p.volume, p.type !== "POSITION_TYPE_SELL") }));
+  const ordRisk = orders.reduce((s, o) => s + riskOf(o.symbol, o.openPrice, o.stopLoss, o.currentVolume ?? o.volume ?? 0, o.type.includes("BUY")), 0);
+  const openRisk = (exclude?: string) => posRisk.filter((x) => x.id !== exclude).reduce((s, x) => s + x.risk, 0) + ordRisk;
+
+  const status = propStatus(cfg, {
+    balance: ctx.info.balance,
+    equity: ctx.info.equity,
+    balanceChangeToday: todays.filter((d) => d.type === "DEAL_TYPE_BALANCE" || d.entryType?.startsWith("DEAL_ENTRY_OUT")).reduce((s, d) => s + net(d), 0),
+    tradesToday: todays.filter((d) => d.entryType === "DEAL_ENTRY_IN").length,
+    openRisk: openRisk(),
+    tradingDays,
+  });
+  return { status, openRisk, positions };
+}
+
 interface Prepared {
   ctx: AccountContext;
   check: Check;
@@ -95,17 +148,26 @@ async function prepare(accountQuery: string, intent: TradeIntent): Promise<Prepa
   const ctx = await accountContext(accountQuery);
   if (!ctx.policy.tradingAllowed) return { ctx, check: { errors: [ctx.policy.reason], warnings: [] } };
 
+  const prop = await propContext(ctx);
   switch (intent.action) {
     case "open": {
-      const m = await marketContext(ctx, intent.symbol);
-      return { ctx, symbol: intent.symbol, check: checkOpen(intent, m, ctx.policy) };
+      const m = await marketContext(ctx, intent.symbol, prop?.status.balance);
+      const check = checkOpen(intent, m, ctx.policy);
+      if (prop) check.errors.push(...propTradeErrors(prop.status, prop.openRisk(), check.riskMoney ?? (intent.stopLoss ? undefined : Infinity), true));
+      return { ctx, symbol: intent.symbol, check };
     }
     case "modify_position":
     case "close_position": {
-      const pos = (await getPositions(ctx.ref)).find((p) => p.id === intent.positionId);
+      const pos = (prop?.positions ?? (await getPositions(ctx.ref))).find((p) => p.id === intent.positionId);
       if (!pos) return { ctx, check: { errors: [`Nu există poziția ${intent.positionId} pe acest cont.`], warnings: [] } };
-      const m = await marketContext(ctx, pos.symbol);
+      const m = await marketContext(ctx, pos.symbol, prop?.status.balance);
       const check = intent.action === "modify_position" ? checkModifyPosition(intent, snapshot(pos), m, ctx.policy) : checkClose(intent, snapshot(pos), m);
+      if (prop && intent.action === "modify_position" && intent.stopLoss !== undefined) {
+        const buy = pos.type !== "POSITION_TYPE_SELL";
+        const current = buy ? m.bid : m.ask;
+        const loss = (buy ? intent.stopLoss < current : intent.stopLoss > current) ? (moneyAtDistance(current, intent.stopLoss, pos.volume, m) ?? Infinity) : 0;
+        check.errors.push(...propTradeErrors(prop.status, prop.openRisk(pos.id), loss, false).filter((e) => !e.startsWith("Limita") && !e.startsWith("Pierderea")));
+      }
       return { ctx, check, symbol: pos.symbol, positionVolume: pos.volume };
     }
     case "modify_order":
@@ -163,7 +225,7 @@ const INSTRUCTIONS = `Server MT5 (MetaApi) pentru conturile lui Florin: demo, ca
 Reguli:
 - Răspunde în română.
 - Pentru orice tranzacție: întâi preview_trade, arată-i utilizatorului rezumatul (cont, simbol, direcție, volum, SL, TP, risc în bani și %), apoi cere-i confirmarea explicită. Doar după ce scrie „da”/„confirm” apelezi execute_trade cu codul primit. Nu executa niciodată din proprie inițiativă și nu reutiliza un cod vechi.
-- Conturile cash și funded sunt doar-citire dacă nu sunt permise explicit pe server. Nu încerca să ocolești asta.
+- Pe conturile cu reguli FundedNext (get_prop_status) verifică limitele înainte de orice propunere și nu propune risc care le-ar încălca.\n- Conturile cash și funded sunt doar-citire dacă nu sunt permise explicit pe server. Nu încerca să ocolești asta.
 - Analiza e informativă, nu sfat financiar. Menționează riscul.`;
 
 export function buildServer(): McpServer {
@@ -427,6 +489,30 @@ export function buildServer(): McpServer {
   );
 
   server.registerTool(
+    "get_prop_status",
+    {
+      title: "Situația față de regulile FundedNext",
+      description:
+        "Pentru conturile cu reguli de prop firm (PROP_RULES): cât mai ai până la limita zilnică și cea maximă, riscul deschis față de limita de 3%, progresul spre ținta de profit, zile de tranzacționare și tranzacții azi. Folosește-l înainte de orice propunere de tranzacție pe un astfel de cont.",
+      inputSchema: { account: accountArg },
+      annotations: { readOnlyHint: true },
+    },
+    ({ account }) =>
+      safely(async () => {
+        const ctx = await accountContext(account);
+        const prop = await propContext(ctx);
+        if (!prop) return "Pe acest cont nu sunt active reguli de prop firm (PROP_RULES nu e setat sau login-ul nu e în PROP_LOGINS).";
+        const open = prop.openRisk();
+        return {
+          account: accountLabel(ctx),
+          ...prop.status,
+          openRisk: Number.isFinite(open) ? Math.round(open * 100) / 100 : "necunoscut: există poziții fără SL",
+          note: "Limita zilnică se resetează la 00:00 ora serverului FundedNext (GMT+2, vara GMT+3).",
+        };
+      }),
+  );
+
+  server.registerTool(
     "calculate_position_size",
     {
       title: "Calculează lotul",
@@ -444,7 +530,8 @@ export function buildServer(): McpServer {
     ({ account, symbol, entryPrice, stopLoss, riskPercent, side }) =>
       safely(async () => {
         const ctx = await accountContext(account);
-        const m = await marketContext(ctx, symbol);
+        const prop = await propContext(ctx);
+        const m = await marketContext(ctx, symbol, prop?.status.balance);
         const entry = entryPrice ?? (side === "sell" || (!side && stopLoss > m.bid) ? m.bid : m.ask);
         const lots = lotsForRisk(riskPercent, entry, stopLoss, m);
         if (lots === undefined) throw new Error("Brokerul nu trimite valoarea tick-ului pentru acest simbol; nu pot calcula lotul.");
@@ -502,7 +589,8 @@ export function buildServer(): McpServer {
             if (volume === undefined) {
               if (a.riskPercent === undefined || a.stopLoss === undefined) throw new Error("Dă volume, sau riskPercent împreună cu stopLoss.");
               const ctx = await accountContext(a.account);
-              const m = await marketContext(ctx, a.symbol);
+              const prop = await propContext(ctx);
+              const m = await marketContext(ctx, a.symbol, prop?.status.balance);
               const entry = a.orderType === "market" ? (a.side === "buy" ? m.ask : m.bid) : a.entryPrice;
               if (entry === undefined) throw new Error("Ordinele limit/stop au nevoie de entryPrice.");
               volume = lotsForRisk(a.riskPercent, entry, a.stopLoss, m);
