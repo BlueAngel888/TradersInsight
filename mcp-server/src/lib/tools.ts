@@ -28,6 +28,7 @@ import {
 } from "./metaapi";
 import { classifyAccount, tradingPolicy } from "./config";
 import { nonce, sign, verify } from "./tokens";
+import { strategyChecks, strategyConfig, sessionLabel, inSession, upcomingNews, DEFAULT_RISK_PERCENT, MIN_REWARD_RATIO, type CalendarEvent } from "./strategy";
 import { appliesTo, dayStart, propConfig, propStatus, propTradeErrors, PROP_TIMEZONE, type PropStatus } from "./prop";
 import {
   checkClose,
@@ -149,6 +150,22 @@ async function propContext(ctx: AccountContext): Promise<PropContext | null> {
   return { status, openRisk, positions };
 }
 
+// ---------- Economic calendar (high-impact news filter) ----------
+
+const CALENDAR_URL = "https://nfs.faireconomy.media/ff_calendar_thisweek.json";
+
+/** This week's calendar, cached for an hour. null when the feed is unreachable. */
+async function loadCalendar(): Promise<CalendarEvent[] | null> {
+  try {
+    const res = await fetch(CALENDAR_URL, { next: { revalidate: 3600 }, signal: AbortSignal.timeout(5000) } as RequestInit);
+    if (!res.ok) return null;
+    const data = (await res.json()) as CalendarEvent[];
+    return Array.isArray(data) ? data : null;
+  } catch {
+    return null;
+  }
+}
+
 interface Prepared {
   ctx: AccountContext;
   check: Check;
@@ -166,6 +183,19 @@ async function prepare(accountQuery: string, intent: TradeIntent): Promise<Prepa
       const m = await marketContext(ctx, intent.symbol, prop?.status.balance);
       const check = checkOpen(intent, m, ctx.policy);
       if (prop) check.errors.push(...propTradeErrors(prop.status, prop.openRisk(), check.riskMoney ?? (intent.stopLoss ? undefined : Infinity), true));
+      const rules = strategyChecks(strategyConfig(), {
+        symbol: intent.symbol,
+        entry: check.entry,
+        stopLoss: intent.stopLoss,
+        takeProfit: intent.takeProfit,
+        now: new Date(),
+        calendar: await loadCalendar(),
+        day: prop
+          ? { startOfDayBalance: prop.status.daily.startOfDayBalance, equity: prop.status.equity, accountSize: prop.status.accountSize, openRisk: prop.openRisk(), newRisk: check.riskMoney }
+          : undefined,
+      });
+      check.errors.push(...rules.errors);
+      check.warnings.push(...rules.warnings);
       return { ctx, symbol: intent.symbol, check };
     }
     case "modify_position":
@@ -197,6 +227,7 @@ async function prepare(accountQuery: string, intent: TradeIntent): Promise<Prepa
 
 // Florin's strategy: 4H + 1H trend agree → doji that swept liquidity on 5/10/15m →
 // strong move away from it → limit entry at the Fibonacci retracement.
+// Risk, session, news and daily-stop rules (from Andrew NFX) live in ./strategy.
 const STRATEGY = { ltfs: ["5m", "10m", "15m"] as Timeframe[], fibLevel: 0.768 };
 
 type Loader = (tf: Timeframe) => Promise<Awaited<ReturnType<typeof getCandles>>>;
@@ -238,6 +269,14 @@ Reguli:
 - Răspunde în română.
 - Pentru orice tranzacție: întâi preview_trade, arată-i utilizatorului rezumatul (cont, simbol, direcție, volum, SL, TP, risc în bani și %), apoi cere-i confirmarea explicită. Doar după ce scrie „da”/„confirm” apelezi execute_trade cu codul primit. Nu executa niciodată din proprie inițiativă și nu reutiliza un cod vechi.
 - Pe conturile cu reguli FundedNext (get_prop_status) verifică limitele înainte de orice propunere și nu propune risc care le-ar încălca.\n- Conturile cash și funded sunt doar-citire dacă nu sunt permise explicit pe server. Nu încerca să ocolești asta.
+- Strategia (Florin + reguli de risc Andrew NFX), aplicată la orice propunere:
+  1. Trend 4H și 1H în aceeași direcție.
+  2. Doji care a luat lichiditatea pe 5m/10m/15m, urmat de o mișcare mare (scan_setups).
+  3. Ordin limit la Fibonacci 0.768, SL dincolo de doji.
+  4. Două jumătăți de volum: TP1 la 1:2 și TP2 la 1:3. După TP1 propune mutarea SL-ului celei de-a doua la break-even. Minim 1:${MIN_REWARD_RATIO}.
+  5. Risc total pe setup ${DEFAULT_RISK_PERCENT}% din cont (fiecare jumătate ${DEFAULT_RISK_PERCENT / 2}%). Stop pe zi la -1%.
+  6. Tranzacții noi doar în sesiunea New York (implicit 08:30–11:30 ora New York) și nu cu 15 min înainte/după știri importante pe monedele simbolului.
+  Serverul blochează în preview_trade ce încalcă 5–6; nu încerca să le ocolești.
 - Analiza e informativă, nu sfat financiar. Menționează riscul.`;
 
 export function buildServer(): McpServer {
@@ -496,7 +535,16 @@ export function buildServer(): McpServer {
             }
           }),
         );
-        return { strategy: `4H+1H${requireDaily ? "+D1" : ""} aliniat → doji pe ${timeframes.join("/")} → intrare la fib ${fibLevel}`, results, note: "Estimări algoritmice, nu sfat financiar." };
+        const sc = strategyConfig();
+        const now = new Date();
+        const calendar = await loadCalendar();
+        return {
+          strategy: `4H+1H${requireDaily ? "+D1" : ""} aliniat → doji pe ${timeframes.join("/")} → intrare la fib ${fibLevel}; 2 jumătăți cu TP 1:2 și 1:3; risc ${DEFAULT_RISK_PERCENT}% pe setup`,
+          session: { window: sessionLabel(sc), openNow: inSession(sc, now) },
+          highImpactNews24h: calendar ? Object.fromEntries(symbols.map((s) => [s, upcomingNews(calendar, s, now).map((e) => `${e.date} ${e.country} ${e.title}`)])) : "calendar indisponibil",
+          results,
+          note: "Estimări algoritmice, nu sfat financiar.",
+        };
       }),
   );
 

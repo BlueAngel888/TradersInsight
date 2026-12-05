@@ -36,6 +36,8 @@ beforeAll(() => {
   process.env.METAAPI_TOKEN = "fake-token";
   process.env.MCP_PASSWORD = "correct-horse-battery";
   process.env.PUBLIC_URL = BASE;
+  process.env.MAX_RISK_PERCENT = "2"; // mechanics only; strategy rules are tested in strategy.test.ts
+  process.env.STRATEGY_RULES = "off";
   vi.stubGlobal("fetch", async (input: string | URL | Request, init?: RequestInit) => {
     const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
     if (url.includes("agiliumtrade")) return fakeMetaApi(url, init);

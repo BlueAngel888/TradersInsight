@@ -60,7 +60,10 @@ Limita zilnică se resetează la 00:00 ora serverului FundedNext (GMT+2, vara GM
 | `TRADING_LOGINS` | nu | `12345678,87654321` — conturi cash/funded pe care permiți tranzacții |
 | `READONLY_LOGINS` | nu | conturi pe care nu se tranzacționează niciodată |
 | `MAX_LOT` | nu | `1` |
-| `MAX_RISK_PERCENT` | nu | `2` |
+| `MAX_RISK_PERCENT` | nu | `0.5` |
+| `STRATEGY_RULES` | nu | `on` (`off` oprește regulile de mai jos) |
+| `STRATEGY_SESSION` | nu | `08:30-11:30` ora New York (`off` = oricând) |
+| `DAILY_STOP_PERCENT` | nu | `1` (stop pe zi, % din cont; `0` = oprit) |
 | `REQUIRE_STOP_LOSS` | nu | `true` |
 | `TRADING_ENABLED` | nu | `true` (pune `false` ca să oprești tot) |
 | `AUTH_SECRET` | nu | se generează din token + parolă dacă lipsește |
@@ -87,3 +90,16 @@ npm install
 npm test        # reguli de risc, tokenuri, flux OAuth + MCP cap-coadă cu MetaApi simulat
 npm run build
 ```
+
+## Strategia combinată (Florin + Andrew NFX)
+
+1. Trend 4H și 1H în aceeași direcție.
+2. Doji care a luat lichiditatea pe 5m/10m/15m, urmat de o mișcare mare.
+3. Ordin limit la Fibonacci 0.768, SL dincolo de doji.
+4. Două jumătăți: TP1 la 1:2, TP2 la 1:3; după TP1, SL-ul celei de-a doua la break-even. Minim 1:1.8.
+5. Risc 0,5% pe setup (0,25% pe fiecare jumătate), stop pe zi la -1% din cont.
+6. Tranzacții noi doar 08:30–11:30 ora New York, și nu cu 15 minute înainte/după știri importante
+   pe monedele simbolului (calendar ForexFactory, verificat la fiecare preview).
+
+Serverul blochează în `preview_trade` tranzacțiile noi care încalcă punctele 4 (TP minim), 5 și 6.
+Stopul zilnic de 1% se aplică pe conturile cu `PROP_RULES`.
