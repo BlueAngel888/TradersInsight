@@ -96,8 +96,8 @@ npm run build
 1. Trend 4H și 1H în aceeași direcție.
 2. Doji care a luat lichiditatea pe 5m/10m/15m, urmat de o mișcare mare.
 3. Ordin limit la Fibonacci 0.768, SL dincolo de doji.
-4. Două jumătăți: TP1 la 1:2, TP2 la 1:3; după TP1, SL-ul celei de-a doua la break-even. Minim 1:1.8.
-5. Risc 0,5% pe setup (0,25% pe fiecare jumătate), stop pe zi la -1% din cont.
+4. Un ordin cu TP la 1:3 și trailing stop ținut de MetaApi: la +1R SL la break-even, apoi SL urmează prețul la 1R distanță în pași de 0,5R. Minim 1:1.8.
+5. Risc 0,5% pe setup, stop pe zi la -1% din cont.
 6. Tranzacții noi doar 08:30–11:30 ora New York, și nu cu 15 minute înainte/după știri importante
    pe monedele simbolului (calendar ForexFactory, verificat la fiecare preview).
 

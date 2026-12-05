@@ -103,3 +103,21 @@ describe("tick value fallback", async () => {
     expect(tickValue(spec, { symbol: "XAUUSD", bid: 1, ask: 1 }, "EUR")).toBeUndefined();
   });
 });
+
+describe("stepped trailing stop", () => {
+  it("goes to break-even at +1R, then trails 1R behind every 0.5R up to the target", async () => {
+    const { rTrailing, tradeBody } = await import("./trade");
+    expect(rTrailing("buy", 3800, 3790, 3, 2)).toEqual([
+      { threshold: 3810, stopLoss: 3800 },
+      { threshold: 3815, stopLoss: 3805 },
+      { threshold: 3820, stopLoss: 3810 },
+      { threshold: 3825, stopLoss: 3815 },
+    ]);
+    expect(rTrailing("sell", 1.1, 1.101, 2, 5)).toEqual([
+      { threshold: 1.099, stopLoss: 1.1 },
+      { threshold: 1.0985, stopLoss: 1.0995 },
+    ]);
+    const body = tradeBody({ action: "open", symbol: "XAUUSD", side: "buy", orderType: "limit", volume: 1, entryPrice: 3800, stopLoss: 3790, takeProfit: 3830, trailing: rTrailing("buy", 3800, 3790, 3, 2) }, "TIx");
+    expect(body.trailingStopLoss).toEqual({ threshold: { thresholds: expect.any(Array), units: "ABSOLUTE_PRICE" } });
+  });
+});
