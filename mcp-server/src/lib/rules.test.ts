@@ -68,8 +68,8 @@ describe("sizing and request bodies", () => {
     expect(floorToStep(0.129, 0.01)).toBe(0.12);
   });
   it("maps intents to MetaApi actions", () => {
-    expect(tradeBody({ action: "open", symbol: "XAUUSD", side: "sell", orderType: "limit", volume: 0.1, entryPrice: 2400, stopLoss: 2410 }, "TIabc").actionType).toBe("ORDER_TYPE_SELL_LIMIT");
-    expect(tradeBody({ action: "open", symbol: "XAUUSD", side: "buy", orderType: "market", volume: 0.1, entryPrice: 1 }, "TIabc")).not.toHaveProperty("openPrice");
+    expect(tradeBody({ action: "open", symbol: "XAUUSD", side: "sell", orderType: "limit", volume: 0.1, entryPrice: 2400, stopLoss: 2410 }, "TE_abc").actionType).toBe("ORDER_TYPE_SELL_LIMIT");
+    expect(tradeBody({ action: "open", symbol: "XAUUSD", side: "buy", orderType: "market", volume: 0.1, entryPrice: 1 }, "TE_abc")).not.toHaveProperty("openPrice");
     expect(tradeBody({ action: "close_position", positionId: "9", volume: 0.1 }, "x").actionType).toBe("POSITION_PARTIAL");
   });
 });
@@ -117,7 +117,7 @@ describe("stepped trailing stop", () => {
       { threshold: 1.099, stopLoss: 1.1 },
       { threshold: 1.0985, stopLoss: 1.0995 },
     ]);
-    const body = tradeBody({ action: "open", symbol: "XAUUSD", side: "buy", orderType: "limit", volume: 1, entryPrice: 3800, stopLoss: 3790, takeProfit: 3830, trailing: rTrailing("buy", 3800, 3790, 3, 2) }, "TIx");
+    const body = tradeBody({ action: "open", symbol: "XAUUSD", side: "buy", orderType: "limit", volume: 1, entryPrice: 3800, stopLoss: 3790, takeProfit: 3830, trailing: rTrailing("buy", 3800, 3790, 3, 2) }, "TE_x");
     expect(body.trailingStopLoss).toEqual({ threshold: { thresholds: expect.any(Array), units: "ABSOLUTE_PRICE" } });
   });
 });
