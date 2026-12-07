@@ -32,6 +32,8 @@ async function call<T>(url: string, init: RequestInit = {}): Promise<T> {
     try {
       const j = JSON.parse(text);
       msg = j.message ?? msg;
+      // MetaApi puts the failing field(s) in `details`; without them "Validation failed" says nothing.
+      if (j.details) msg += " " + JSON.stringify(j.details).slice(0, 400);
     } catch {}
     if (res.status === 401) msg = "Token MetaApi invalid sau expirat. " + msg;
     throw new MetaApiError(`MetaApi ${res.status}: ${msg}`, res.status);
