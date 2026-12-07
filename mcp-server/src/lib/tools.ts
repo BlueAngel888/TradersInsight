@@ -27,7 +27,8 @@ import {
   type Timeframe,
 } from "./metaapi";
 import { classifyAccount, tradingPolicy } from "./config";
-import { nonce, sign, verify } from "./tokens";
+import { randomBytes } from "node:crypto";
+import { sign, verify } from "./tokens";
 import { strategyChecks, strategyConfig, sessionLabel, inSession, upcomingNews, DEFAULT_RISK_PERCENT, MIN_REWARD_RATIO, type CalendarEvent } from "./strategy";
 import { appliesTo, dayStart, propConfig, propStatus, propTradeErrors, PROP_TIMEZONE, type PropStatus } from "./prop";
 import {
@@ -698,7 +699,7 @@ export function buildServer(): McpServer {
         };
         if (p.check.errors.length) return { status: "REFUZAT", errors: p.check.errors, ...summary };
         const confirmationCode = sign(
-          { typ: "trade", exp: Date.now() + CONFIRM_TTL_MS, acc: p.ctx.ref.id, intent, cid: `TI${nonce(6)}`, pv: p.positionVolume },
+          { typ: "trade", exp: Date.now() + CONFIRM_TTL_MS, acc: p.ctx.ref.id, intent, cid: `TI${randomBytes(4).toString("hex")}`, pv: p.positionVolume },
           signingKey(),
         );
         return {

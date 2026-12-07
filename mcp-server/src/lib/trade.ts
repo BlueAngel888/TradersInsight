@@ -206,7 +206,7 @@ export function tradeBody(t: TradeIntent, clientId: string): Record<string, unkn
         stopLoss: t.stopLoss,
         takeProfit: t.takeProfit,
         // MT5 comments are short; MetaApi shares the field with clientId.
-        comment: t.comment?.slice(0, 12),
+        comment: t.comment?.replace(/[^A-Za-z0-9]/g, "").slice(0, 12) || undefined,
         clientId,
         trailingStopLoss: t.trailing?.length ? { threshold: { thresholds: t.trailing, units: "ABSOLUTE_PRICE" } } : undefined,
       });
