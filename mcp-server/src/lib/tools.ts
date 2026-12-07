@@ -699,7 +699,7 @@ export function buildServer(): McpServer {
         };
         if (p.check.errors.length) return { status: "REFUZAT", errors: p.check.errors, ...summary };
         const confirmationCode = sign(
-          { typ: "trade", exp: Date.now() + CONFIRM_TTL_MS, acc: p.ctx.ref.id, intent, cid: `TI${randomBytes(4).toString("hex")}`, pv: p.positionVolume },
+          { typ: "trade", exp: Date.now() + CONFIRM_TTL_MS, acc: p.ctx.ref.id, intent, cid: `TI_T_${randomBytes(4).toString("hex")}`, pv: p.positionVolume },
           signingKey(),
         );
         return {
