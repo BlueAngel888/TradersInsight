@@ -699,7 +699,7 @@ export function buildServer(): McpServer {
         };
         if (p.check.errors.length) return { status: "REFUZAT", errors: p.check.errors, ...summary };
         const confirmationCode = sign(
-          { typ: "trade", exp: Date.now() + CONFIRM_TTL_MS, acc: p.ctx.ref.id, intent, cid: `TI${randomBytes(4).toString("hex")}`, pv: p.positionVolume },
+          { typ: "trade", exp: Date.now() + CONFIRM_TTL_MS, acc: p.ctx.ref.id, intent, cid: `TE_T_${randomBytes(4).toString("hex")}`, pv: p.positionVolume },
           signingKey(),
         );
         return {
@@ -732,7 +732,14 @@ export function buildServer(): McpServer {
           const [positions, orders] = await Promise.all([getPositions(p.ctx.ref), getOrders(p.ctx.ref)]);
           if ([...positions, ...orders].some((x) => x.clientId === t.cid)) throw new Error("Tranzacția asta a fost deja executată.");
         }
-        const res = await sendTrade(p.ctx.ref, tradeBody(t.intent, t.cid));
+        const body = tradeBody(t.intent, t.cid);
+        // MetaApi validates clientId against a pattern it does not document; if it is
+        // rejected, send the same trade once without it (nothing was placed on a 400).
+        const res = await sendTrade(p.ctx.ref, body).catch((e: unknown) => {
+          if (!(e instanceof Error) || !/\b400\b/.test(e.message) || !/clientId/.test(e.message) || !("clientId" in body)) throw e;
+          const { clientId: _omit, ...rest } = body;
+          return sendTrade(p.ctx.ref, rest);
+        });
         return {
           status: "EXECUTAT",
           account: accountLabel(p.ctx),
