@@ -29,7 +29,7 @@ import {
 import { classifyAccount, tradingPolicy } from "./config";
 import { randomBytes } from "node:crypto";
 import { sign, verify } from "./tokens";
-import { strategyChecks, strategyConfig, sessionLabel, inSession, upcomingNews, DEFAULT_RISK_PERCENT, MIN_REWARD_RATIO, type CalendarEvent } from "./strategy";
+import { strategyChecks, strategyConfig, sessionLabel, inSession, upcomingNews, macroCheck, type MacroBias, DEFAULT_RISK_PERCENT, MIN_REWARD_RATIO, type CalendarEvent } from "./strategy";
 import { appliesTo, dayStart, propConfig, propStatus, propTradeErrors, PROP_TIMEZONE, type PropStatus } from "./prop";
 import {
   checkClose,
@@ -235,7 +235,7 @@ const STRATEGY = { ltfs: ["5m", "10m", "15m"] as Timeframe[], fibLevel: 0.768 };
 
 type Loader = (tf: Timeframe) => Promise<Awaited<ReturnType<typeof getCandles>>>;
 
-async function scanSymbol(load: Loader, ltfs: Timeframe[], fibLevel: number, requireDaily: boolean) {
+async function scanSymbol(load: Loader, ltfs: Timeframe[], fibLevel: number, requireDaily: boolean, bias?: MacroBias) {
   const [h4, h1, d1] = await Promise.all([load("4h"), load("1h"), requireDaily ? load("1d") : Promise.resolve(undefined)]);
   const out: Record<string, unknown> = {};
   for (const ltf of ltfs) {
@@ -259,6 +259,7 @@ async function scanSymbol(load: Loader, ltfs: Timeframe[], fibLevel: number, req
               ? { side: s.direction === "bullish" ? "buy" : "sell", orderType: "limit", entryPrice: s.entry, stopLoss: s.stopLoss, takeProfits: s.targets }
               : null,
           confluence: s.confluence,
+          macro: macroCheck(bias, s.direction),
         }
       : { reason: res.reason };
   }
@@ -280,6 +281,7 @@ Reguli:
   5. Risc pe setup ${DEFAULT_RISK_PERCENT}% din cont. Stop pe zi la -1%.
   6. Tranzacții noi doar în sesiunea New York (implicit 08:30–11:30 ora New York) și nu cu 15 min înainte/după știri importante pe monedele simbolului.
   Serverul blochează în preview_trade ce încalcă 5–6; nu încerca să le ocolești.
+- Filtru de știri: înainte de scan_setups stabilește bias-ul fundamental (știri cu prognoză, DXY, randamente, Fed, petrol) și trimite-l în macroBias. Un setup cu macro.aligned=false se semnalează clar ca fiind contra bias-ului.
 - Analiza e informativă, nu sfat financiar. Menționează riscul.`;
 
 export function buildServer(): McpServer {
@@ -521,10 +523,14 @@ export function buildServer(): McpServer {
         fibLevel: z.number().min(0.5).max(0.95).default(STRATEGY.fibLevel).describe("Nivelul de retragere pentru intrare."),
         timeframes: z.array(tfArg).min(1).max(4).default(STRATEGY.ltfs).describe("Timeframe-urile pe care se caută doji-ul."),
         requireDaily: z.boolean().default(false).describe("Cere și trendul de pe Daily aliniat."),
+        macroBias: z
+          .record(z.string(), z.enum(["bullish", "bearish", "neutral"]))
+          .optional()
+          .describe("Bias-ul fundamental pe simbol din analiza de știri și indicatori (DXY, randamente, Fed, petrol), ex. {\"XAUUSD\": \"bearish\"}. Setup-urile contra lui sunt marcate cu macro.aligned=false. Nu blochează ordine."),
       },
       annotations: { readOnlyHint: true },
     },
-    ({ account, symbols, fibLevel, timeframes, requireDaily }) =>
+    ({ account, symbols, fibLevel, timeframes, requireDaily, macroBias }) =>
       safely(async () => {
         const ref = await resolveAccount(account);
         const results = await Promise.all(
@@ -532,7 +538,7 @@ export function buildServer(): McpServer {
             const cache: Partial<Record<Timeframe, Awaited<ReturnType<typeof getCandles>>>> = {};
             const load: Loader = async (tf) => (cache[tf] ??= await getCandles(ref, symbol, tf, 300));
             try {
-              return { symbol, ...(await scanSymbol(load, timeframes as Timeframe[], fibLevel, requireDaily)) };
+              return { symbol, ...(await scanSymbol(load, timeframes as Timeframe[], fibLevel, requireDaily, macroBias?.[symbol] ?? macroBias?.[symbol.toUpperCase()])) };
             } catch (e) {
               return { symbol, error: e instanceof Error ? e.message : String(e) };
             }
