@@ -144,3 +144,20 @@ export function strategyChecks(c: StrategyConfig, f: OpenTradeFacts): StrategyCh
   }
   return out;
 }
+
+export type MacroBias = "bullish" | "bearish" | "neutral";
+
+/**
+ * Compares a setup's direction with the fundamental (news / intermarket) bias Claude
+ * passes in from its briefing. Informative only: it never blocks an order.
+ */
+export function macroCheck(bias: MacroBias | undefined, direction: "bullish" | "bearish"): { bias: MacroBias; aligned: boolean | null; note: string } | undefined {
+  if (!bias) return undefined;
+  if (bias === "neutral") return { bias, aligned: null, note: "Bias macro neutru: setup-ul se judecă doar tehnic." };
+  const aligned = bias === direction;
+  return {
+    bias,
+    aligned,
+    note: aligned ? "Setup în direcția bias-ului macro." : "ATENȚIE: setup contra bias-ului macro (știri/indicatori). Risc mai mare de eșec; cere confirmare suplimentară.",
+  };
+}

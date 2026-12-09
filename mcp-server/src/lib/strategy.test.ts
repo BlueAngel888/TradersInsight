@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { env } from "./config";
-import { inSession, newsBlackout, strategyChecks, strategyConfig, symbolCurrencies, type CalendarEvent } from "./strategy";
+import { inSession, macroCheck, newsBlackout, strategyChecks, strategyConfig, symbolCurrencies, type CalendarEvent } from "./strategy";
 
 const cfg = strategyConfig({});
 // 2026-12-08 is a Tuesday; New York is UTC-5 in December.
@@ -56,5 +56,14 @@ describe("combined strategy rules", () => {
 
   it("does nothing when turned off", () => {
     expect(strategyChecks(strategyConfig({ STRATEGY_RULES: "off" }), { ...ok, now: at("20:00"), takeProfit: undefined }).errors).toEqual([]);
+  });
+});
+
+describe("macroCheck", () => {
+  it("is absent without a bias", () => expect(macroCheck(undefined, "bullish")).toBeUndefined());
+  it("marks aligned and counter-bias setups", () => {
+    expect(macroCheck("bullish", "bullish")?.aligned).toBe(true);
+    expect(macroCheck("bearish", "bullish")?.aligned).toBe(false);
+    expect(macroCheck("neutral", "bearish")?.aligned).toBeNull();
   });
 });
