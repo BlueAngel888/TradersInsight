@@ -11,6 +11,7 @@
 //                      plain demo accounts, e.g. a cash or funded account.
 //   READONLY_LOGINS    Comma-separated MT5 logins that may never trade.
 //   MAX_LOT            Largest volume per order (default 1).
+//   MAX_SHARES         Largest volume per order on stock CFDs, where 1 lot = 1 share (default 500).
 //   MAX_RISK_PERCENT   Largest loss at the stop per order, as % of balance (default 0.5).
 //   REQUIRE_STOP_LOSS  "false" allows orders without a stop loss (default true).
 
@@ -24,6 +25,7 @@ export interface TradingPolicy {
   tradingAllowed: boolean;
   reason: string;
   maxLot: number;
+  maxShares: number;
   maxRiskPercent: number;
   requireStopLoss: boolean;
 }
@@ -50,6 +52,7 @@ export function env(source: Record<string, string | undefined> = process.env) {
     tradingLogins: list(source.TRADING_LOGINS),
     readonlyLogins: list(source.READONLY_LOGINS),
     maxLot: num(source.MAX_LOT, 1),
+    maxShares: num(source.MAX_SHARES, 500),
     maxRiskPercent: num(source.MAX_RISK_PERCENT, 0.5),
     requireStopLoss: (source.REQUIRE_STOP_LOSS ?? "true").toLowerCase() !== "false",
   };
@@ -92,7 +95,7 @@ export function classifyAccount(a: { name?: string; server?: string; broker?: st
  */
 export function tradingPolicy(login: string | number | undefined, kind: AccountKind, e: Env = env()): TradingPolicy {
   const id = String(login ?? "");
-  const limits = { maxLot: e.maxLot, maxRiskPercent: e.maxRiskPercent, requireStopLoss: e.requireStopLoss };
+  const limits = { maxLot: e.maxLot, maxShares: e.maxShares, maxRiskPercent: e.maxRiskPercent, requireStopLoss: e.requireStopLoss };
   if (!e.tradingEnabled) return { ...limits, tradingAllowed: false, reason: "Tranzacționarea e oprită pe server (TRADING_ENABLED=false)." };
   if (id && e.readonlyLogins.has(id)) return { ...limits, tradingAllowed: false, reason: "Cont marcat doar-citire (READONLY_LOGINS)." };
   if (id && e.tradingLogins.has(id)) return { ...limits, tradingAllowed: true, reason: "Permis explicit (TRADING_LOGINS)." };

@@ -45,6 +45,7 @@ import {
   type TradeIntent,
   type TrailingStep,
   rTrailing,
+  maxVolumeFor,
 } from "./trade";
 
 const CONFIRM_TTL_MS = 10 * 60_000;
@@ -90,6 +91,7 @@ async function marketContext(ctx: AccountContext, symbol: string, simulatedBalan
     maxVolume: spec.maxVolume,
     volumeStep: spec.volumeStep,
     digits: spec.digits,
+    contractSize: spec.contractSize,
   };
 }
 
@@ -324,7 +326,7 @@ export function buildServer(): McpServer {
               currency: info?.info.currency,
               tradingAllowed: policy.tradingAllowed,
               tradingNote: policy.reason,
-              limits: { maxLot: policy.maxLot, maxRiskPercent: policy.maxRiskPercent, requireStopLoss: policy.requireStopLoss },
+              limits: { maxLot: policy.maxLot, maxShares: policy.maxShares, maxRiskPercent: policy.maxRiskPercent, requireStopLoss: policy.requireStopLoss },
               note,
             };
           }),
@@ -598,7 +600,7 @@ export function buildServer(): McpServer {
         const entry = entryPrice ?? (side === "sell" || (!side && stopLoss > m.bid) ? m.bid : m.ask);
         const lots = lotsForRisk(riskPercent, entry, stopLoss, m);
         if (lots === undefined) throw new Error("Brokerul nu trimite valoarea tick-ului pentru acest simbol; nu pot calcula lotul.");
-        const capped = Math.min(lots, ctx.policy.maxLot, m.maxVolume);
+        const capped = Math.min(lots, maxVolumeFor(m, ctx.policy), m.maxVolume);
         return {
           account: accountLabel(ctx),
           symbol,
@@ -609,7 +611,7 @@ export function buildServer(): McpServer {
           currency: m.currency,
           lots: capped,
           note:
-            capped < lots ? `Limitat la ${capped} (MAX_LOT sau maximul simbolului); lotul calculat era ${lots}.` : lots < m.minVolume ? `Sub volumul minim (${m.minVolume}): stopul e prea larg pentru riscul ales.` : undefined,
+            capped < lots ? `Limitat la ${capped} (MAX_LOT/MAX_SHARES sau maximul simbolului); lotul calculat era ${lots}.` : lots < m.minVolume ? `Sub volumul minim (${m.minVolume}): stopul e prea larg pentru riscul ales.` : undefined,
           tradingAllowedOnAccount: ctx.policy.tradingAllowed,
         };
       }),
