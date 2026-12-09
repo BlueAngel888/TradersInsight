@@ -10,8 +10,11 @@ export default function Home() {
     ["MCP_PASSWORD", e.password.length >= 12, "parola de conectare (min. 12 caractere)"],
   ];
   return (
-    <main style={{ maxWidth: 560, margin: "0 auto" }}>
-      <h1 style={{ fontSize: 22 }}>Server MCP pentru MT5</h1>
+    <main className="status">
+      <h1>Server MCP pentru MT5</h1>
+      <p>
+        <a href="/copytrade">Deschide aplicația (copytrade și analiză) →</a>
+      </p>
       <p>
         Adresa pentru Claude (conector personalizat): <code>/api/mcp</code> pe acest domeniu.
       </p>

@@ -160,7 +160,7 @@ async function propContext(ctx: AccountContext): Promise<PropContext | null> {
 const CALENDAR_URL = "https://nfs.faireconomy.media/ff_calendar_thisweek.json";
 
 /** This week's calendar, cached for an hour. null when the feed is unreachable. */
-async function loadCalendar(): Promise<CalendarEvent[] | null> {
+export async function loadCalendar(): Promise<CalendarEvent[] | null> {
   try {
     const res = await fetch(CALENDAR_URL, { next: { revalidate: 3600 }, signal: AbortSignal.timeout(5000) } as RequestInit);
     if (!res.ok) return null;
@@ -233,11 +233,11 @@ async function prepare(accountQuery: string, intent: TradeIntent): Promise<Prepa
 // Florin's strategy: 4H + 1H trend agree → doji that swept liquidity on 5/10/15m →
 // strong move away from it → limit entry at the Fibonacci retracement.
 // Risk, session, news and daily-stop rules (from Andrew NFX) live in ./strategy.
-const STRATEGY = { ltfs: ["5m", "10m", "15m"] as Timeframe[], fibLevel: 0.768 };
+export const STRATEGY = { ltfs: ["5m", "10m", "15m"] as Timeframe[], fibLevel: 0.768 };
 
-type Loader = (tf: Timeframe) => Promise<Awaited<ReturnType<typeof getCandles>>>;
+export type Loader = (tf: Timeframe) => Promise<Awaited<ReturnType<typeof getCandles>>>;
 
-async function scanSymbol(load: Loader, ltfs: Timeframe[], fibLevel: number, requireDaily: boolean) {
+export async function scanSymbol(load: Loader, ltfs: Timeframe[], fibLevel: number, requireDaily: boolean) {
   const [h4, h1, d1] = await Promise.all([load("4h"), load("1h"), requireDaily ? load("1d") : Promise.resolve(undefined)]);
   const out: Record<string, unknown> = {};
   for (const ltf of ltfs) {
