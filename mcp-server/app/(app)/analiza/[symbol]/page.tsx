@@ -1,5 +1,7 @@
 import Link from "next/link";
 import { LocalTime } from "@/components/LocalTime";
+import { IndicatorChart } from "@/components/IndicatorChart";
+import { SignalList, SummaryCard } from "@/components/Verdicts";
 import { PriceChart, type ChartLine, type ChartMarker } from "@/components/PriceChart";
 import { fmtMoney, fmtPrice, sign, TREND_RO } from "@/components/format";
 import { STRATEGY } from "@/lib/tools";
@@ -9,6 +11,8 @@ import { requireLogin } from "@/lib/session";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
+
+const fmtBig = (v: number) => (v >= 1e12 ? `${(v / 1e12).toFixed(2)} mii mld.` : v >= 1e9 ? `${(v / 1e9).toFixed(1)} mld.` : `${(v / 1e6).toFixed(0)} mil.`);
 
 const TF_RO: Record<string, string> = { "5m": "5m", "15m": "15m", "1h": "1H", "4h": "4H", "1d": "1D" };
 const ZONE_RO: Record<string, string> = { premium: "Premium (scump)", discount: "Discount (ieftin)", equilibrium: "Echilibru" };
@@ -146,6 +150,86 @@ export default async function SymbolPage({ params, searchParams }: { params: Pro
         </span>
       </div>
 
+      <div className="ind">
+        <IndicatorChart title={`RSI (14) · ${TF_RO[tf]}`} lines={[{ data: d.rsi, color: "#38bdf8" }]} levels={[30, 70]} precision={1} />
+        <IndicatorChart
+          title={`MACD (12, 26, 9) · ${TF_RO[tf]}`}
+          lines={[
+            { data: d.macd.macd, color: "#38bdf8" },
+            { data: d.macd.signal, color: "#f59e0b" },
+          ]}
+          histogram={d.macd.histogram}
+          precision={digits + 1}
+        />
+      </div>
+
+      <div className="two" style={{ marginTop: 16 }}>
+        <div>
+          <h2 style={{ margin: "8px 0 0" }}>Analiză tehnică</h2>
+          {d.technical ? (
+            <>
+              <SummaryCard title="Rezumat tehnic (Daily)" s={d.technical.summary} />
+              <SignalList signals={d.technical.signals} />
+            </>
+          ) : (
+            <div className="empty">Nu sunt destule lumânări zilnice pentru analiza tehnică.</div>
+          )}
+        </div>
+        <div>
+          <h2 style={{ margin: "8px 0 0" }}>Analiză fundamentală</h2>
+          <SummaryCard title="Rezumat fundamental" s={d.fundamental.summary} empty="Datele fundamentale nu sunt disponibile acum." />
+          {d.fundamental.company && (
+            <div className="card small">
+              <b>{d.fundamental.company.name ?? symbol}</b>
+              {d.fundamental.company.sector && <span className="muted"> · {d.fundamental.company.sector}{d.fundamental.company.industry ? ` / ${d.fundamental.company.industry}` : ""}</span>}
+              {d.fundamental.company.marketCap && <div className="muted">Capitalizare {fmtBig(d.fundamental.company.marketCap)} USD · beta {d.fundamental.company.beta?.toFixed(2) ?? "–"}</div>}
+              {d.fundamental.company.fiftyTwoWeekLow && d.fundamental.company.fiftyTwoWeekHigh && (
+                <div className="muted">
+                  Interval 52 săptămâni: {fmtPrice(d.fundamental.company.fiftyTwoWeekLow, 2)} – {fmtPrice(d.fundamental.company.fiftyTwoWeekHigh, 2)}
+                </div>
+              )}
+              {d.fundamental.company.nextEarnings && (
+                <div style={{ marginTop: 4 }}>
+                  Următoarele rezultate: <b><LocalTime iso={d.fundamental.company.nextEarnings} /></b>
+                  {d.fundamental.company.earningsEstimate ? " (estimat)" : ""}. Strategia B nu intră cu 2 zile înainte și după.
+                </div>
+              )}
+            </div>
+          )}
+          {d.fundamental.companyAnalysis && <SignalList signals={d.fundamental.companyAnalysis.signals} />}
+          {d.fundamental.macro.signals.length > 0 && (
+            <>
+              <div className="muted small" style={{ marginTop: 4 }}>
+                Factori de piață care mișcă {symbol}
+              </div>
+              <SignalList signals={d.fundamental.macro.signals} />
+            </>
+          )}
+          <div className="card">
+            <b>Știri importante săptămâna asta</b>
+            {d.fundamental.news === null ? (
+              <p className="muted small">Calendarul economic nu e disponibil acum.</p>
+            ) : d.fundamental.news.length === 0 ? (
+              <p className="muted small">Nicio știre cu impact mare pentru {symbol} în zilele rămase.</p>
+            ) : (
+              <div className="rows" style={{ marginTop: 6 }}>
+                {d.fundamental.news.map((n, i) => (
+                  <div key={i}>
+                    <span>
+                      <span className="badge warn">{n.country}</span> {n.title}
+                    </span>
+                    <span className="v small">
+                      <LocalTime iso={n.date} />
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+            <p className="muted small" style={{ marginBottom: 0 }}>Serverul blochează intrările cu 15 minute înainte și după aceste știri.</p>
+          </div>
+        </div>
+      </div>
+
       {(d.open.length > 0 || d.pending.length > 0) && (
         <>
           <h2>Trade-uri pe {symbol}</h2>
@@ -167,7 +251,7 @@ export default async function SymbolPage({ params, searchParams }: { params: Pro
 
       <div className="grid" style={{ marginTop: 16 }}>
         <div className="card">
-          <h2 style={{ marginTop: 0 }}>Trend și structură</h2>
+          <h2 style={{ marginTop: 0 }}>Trend și structură (SMC)</h2>
           <div className="rows">
             <Row k="4H" v={<span className={`badge ${d.trend.h4}`}>{TREND_RO[d.trend.h4]}</span>} />
             <Row k="1H" v={<span className={`badge ${d.trend.h1}`}>{TREND_RO[d.trend.h1]}</span>} />

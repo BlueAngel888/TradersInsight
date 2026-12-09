@@ -198,10 +198,6 @@ export default async function Copytrade() {
         <AutoRefresh seconds={30} updatedAt={data.updatedAt} />
       </div>
 
-      <div className="note">
-        Doar urmărire: nimic de pe pagina asta nu copiază automat pe contul cash sau FundedNext. Dacă copiezi manual, recalculează volumul pentru contul tău
-        (risc 0.5% la SL). Rezultatele de pe demo nu garantează rezultate pe real.
-      </div>
 
       <div className="stats">
         <div className="card stat">

@@ -3,7 +3,10 @@
 // sends orders.
 
 import { smartMoney } from "../analysis/advanced";
-import { ema, rsi, last } from "../analysis/indicators";
+import { ema, macd, rsi, last } from "../analysis/indicators";
+import { analyzeFundamentals, analyzeMacro, analyzeTechnical, driversFor, isStock, summarize, type DriverId } from "../analysis/verdicts";
+import { macroDrivers, stockFundamentals } from "./fundamentals";
+import { upcomingNews } from "./strategy";
 import { htfTrend } from "../analysis/setup";
 import { summarizeFrame } from "../analysis/summary";
 import type { Candle } from "../analysis/types";
@@ -23,7 +26,7 @@ import {
   type AccountRef,
   type Timeframe,
 } from "./metaapi";
-import { STRATEGY, scanSymbol, type Loader } from "./tools";
+import { STRATEGY, loadCalendar, scanSymbol, type Loader } from "./tools";
 
 // The symbols strategy B trades on the demo; override with WATCHLIST="A,B,C".
 export const DEFAULT_WATCHLIST = ["XAUUSD", "XAGUSD", "EURUSD", "GBPUSD", "USDJPY", "AUDUSD", "USDCAD", "USDCHF", "NVDA", "TSLA", "AMD", "PLTR", "COIN", "META"];
@@ -165,6 +168,10 @@ export async function loadSymbol(symbol: string, timeframe: Timeframe) {
   const setup = await scanSymbol(load, STRATEGY.ltfs, STRATEGY.fibLevel, false).catch((e) => ({ error: e instanceof Error ? e.message : String(e) }));
   const close = candles.map((c) => c.close);
   const smc = smartMoney(candles);
+  const m = macd(close);
+  const d1 = await load("1d").catch(() => [] as Candle[]);
+  const technical = d1.length >= 30 ? analyzeTechnical(d1, digits) : null;
+  const fundamental = await loadFundamental(symbol, price?.bid ?? close[close.length - 1]);
   const series = (s: (number | null)[]) => candles.map((c, i) => ({ time: c.time, value: s[i] })).filter((p): p is { time: number; value: number } => p.value !== null);
   return {
     symbol,
@@ -177,6 +184,10 @@ export async function loadSymbol(symbol: string, timeframe: Timeframe) {
     ema20: series(ema(close, 20)),
     ema50: series(ema(close, 50)),
     structure: smc.events.slice(-8).map((e) => ({ time: candles[e.index].time, kind: e.kind, direction: e.direction, level: e.level })),
+    rsi: series(rsi(close, 14)),
+    macd: { macd: series(m.macd), signal: series(m.signal), histogram: series(m.histogram) },
+    technical,
+    fundamental,
     trend,
     summary,
     setup,
@@ -186,3 +197,25 @@ export async function loadSymbol(symbol: string, timeframe: Timeframe) {
 }
 
 export type SymbolData = Awaited<ReturnType<typeof loadSymbol>>;
+
+async function loadFundamental(symbol: string, price: number) {
+  const stock = isStock(symbol);
+  const ids = Object.keys(driversFor(symbol)) as DriverId[];
+  const [company, drivers, calendar] = await Promise.all([
+    stock ? stockFundamentals(symbol).catch(() => null) : Promise.resolve(null),
+    macroDrivers(ids).catch(() => []),
+    loadCalendar(),
+  ]);
+  const companyAnalysis = company ? analyzeFundamentals(company, price) : null;
+  const macro = analyzeMacro(symbol, drivers);
+  const all = [...(companyAnalysis?.signals ?? []), ...macro.signals];
+  const now = new Date();
+  return {
+    stock,
+    company,
+    companyAnalysis,
+    macro,
+    summary: summarize(all),
+    news: calendar ? upcomingNews(calendar, symbol, now, 7 * 24).slice(0, 8) : null,
+  };
+}

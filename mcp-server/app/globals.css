@@ -88,3 +88,13 @@ button[type="submit"] { padding: 12px; border-radius: 10px; border: 0; backgroun
   .hide-sm { display: none; }
   .only-sm { display: grid; }
 }
+.two { display: grid; gap: 16px; grid-template-columns: 1fr 1fr; align-items: start; }
+.two > div { display: grid; gap: 10px; }
+.signals { padding: 0; }
+.signal { padding: 12px 14px; border-bottom: 1px solid var(--line); }
+.signal:last-child { border-bottom: 0; }
+.sig-head { display: flex; justify-content: space-between; gap: 8px; align-items: center; margin-bottom: 2px; }
+.ind { display: grid; gap: 10px; grid-template-columns: 1fr 1fr; margin-top: 10px; }
+@media (max-width: 760px) {
+  .two, .ind { grid-template-columns: 1fr; }
+}
