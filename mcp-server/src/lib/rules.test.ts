@@ -42,6 +42,12 @@ describe("open checks", () => {
     expect(checkOpen({ action: "open", symbol: "EURUSD", side: "buy", orderType: "market", volume: 2, stopLoss: 1.0999 }, m, policy).errors.join()).toMatch(/MAX_LOT/);
     expect(checkOpen({ action: "open", symbol: "EURUSD", side: "buy", orderType: "market", volume: 0.015, stopLoss: 1.0999 }, m, policy).errors.join()).toMatch(/multiplu/);
   });
+  it("sizes stock CFDs in shares with MAX_SHARES instead of MAX_LOT", () => {
+    const stock: MarketContext = { balance: 100000, currency: "USD", bid: 131.77, ask: 131.79, tickSize: 0.01, lossTickValue: 0.01, minVolume: 1, maxVolume: 1000000, volumeStep: 1, digits: 2, contractSize: 1 };
+    const ok = checkOpen({ action: "open", symbol: "NVDA", side: "buy", orderType: "limit", volume: 62, entryPrice: 120, stopLoss: 116 }, stock, policy);
+    expect(ok.errors).toEqual([]);
+    expect(checkOpen({ action: "open", symbol: "NVDA", side: "buy", orderType: "limit", volume: 600, entryPrice: 120, stopLoss: 119.5 }, stock, policy).errors.join()).toMatch(/MAX_SHARES/);
+  });
   it("checks limit/stop placement", () => {
     expect(checkOpen({ action: "open", symbol: "EURUSD", side: "buy", orderType: "limit", volume: 0.1, entryPrice: 1.105, stopLoss: 1.1 }, m, policy).errors.join()).toMatch(/sub prețul curent/);
     expect(checkOpen({ action: "open", symbol: "EURUSD", side: "buy", orderType: "limit", volume: 0.1, entryPrice: 1.095, stopLoss: 1.094 }, m, policy).errors).toEqual([]);

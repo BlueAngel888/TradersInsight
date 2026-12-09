@@ -46,6 +46,8 @@ export interface MarketContext {
   maxVolume: number;
   volumeStep: number;
   digits: number;
+  /** Units per lot; 1 for stock CFDs (volume = shares). */
+  contractSize?: number;
 }
 
 export interface Check {
@@ -78,12 +80,19 @@ export function lotsForRisk(riskPercent: number, entry: number, stopLoss: number
   return floorToStep((m.balance * riskPercent) / 100 / perLot, m.volumeStep);
 }
 
+/** Stocks (1 unit per lot) are sized in shares, so they get MAX_SHARES instead of MAX_LOT. */
+export function maxVolumeFor(m: Pick<MarketContext, "contractSize">, policy: Pick<TradingPolicy, "maxLot" | "maxShares">): number {
+  return m.contractSize === 1 ? policy.maxShares : policy.maxLot;
+}
+
 function checkVolume(volume: number, m: MarketContext, policy: TradingPolicy, errors: string[]) {
   if (!(volume > 0)) errors.push("Volumul trebuie să fie mai mare ca 0.");
   if (volume < m.minVolume) errors.push(`Volum sub minimul simbolului (${m.minVolume}).`);
   if (volume > m.maxVolume) errors.push(`Volum peste maximul simbolului (${m.maxVolume}).`);
   if (Math.abs(floorToStep(volume, m.volumeStep) - volume) > 1e-9) errors.push(`Volumul trebuie să fie multiplu de ${m.volumeStep}.`);
-  if (volume > policy.maxLot) errors.push(`Volum peste limita ta de ${policy.maxLot} loturi (MAX_LOT).`);
+  if (m.contractSize === 1) {
+    if (volume > policy.maxShares) errors.push(`Volum peste limita ta de ${policy.maxShares} acțiuni (MAX_SHARES).`);
+  } else if (volume > policy.maxLot) errors.push(`Volum peste limita ta de ${policy.maxLot} loturi (MAX_LOT).`);
 }
 
 function checkRisk(c: Check, riskMoney: number | undefined, m: MarketContext, policy: TradingPolicy, label = "Risc la stop") {
