@@ -29,6 +29,8 @@ import {
 import { classifyAccount, tradingPolicy } from "./config";
 import { randomBytes } from "node:crypto";
 import { sign, verify } from "./tokens";
+import { copytradeAccount } from "./dashboard";
+import { sendTelegram, signalMessage, telegramConfigured } from "./telegram";
 import { strategyChecks, strategyConfig, sessionLabel, inSession, upcomingNews, DEFAULT_RISK_PERCENT, MIN_REWARD_RATIO, type CalendarEvent } from "./strategy";
 import { appliesTo, dayStart, propConfig, propStatus, propTradeErrors, PROP_TIMEZONE, type PropStatus } from "./prop";
 import {
@@ -283,6 +285,25 @@ Reguli:
   6. Tranzacții noi doar în sesiunea New York (implicit 08:30–11:30 ora New York) și nu cu 15 min înainte/după știri importante pe monedele simbolului.
   Serverul blochează în preview_trade ce încalcă 5–6; nu încerca să le ocolești.
 - Analiza e informativă, nu sfat financiar. Menționează riscul.`;
+
+/** Posts a new trade of the signal account to Telegram (best-effort, never blocks a trade). */
+async function announce(ctx: AccountContext, intent: TradeIntent): Promise<boolean> {
+  if (intent.action !== "open" || !telegramConfigured()) return false;
+  const logins = (process.env.SIGNAL_LOGINS ?? "").split(/[,;\s]+/).filter(Boolean);
+  const isSignal = logins.length ? logins.includes(ctx.ref.login) : (await copytradeAccount()).id === ctx.ref.id;
+  if (!isSignal) return false;
+  let entry = intent.entryPrice;
+  let digits = 5;
+  try {
+    const [spec, price] = await Promise.all([getSpecification(ctx.ref, intent.symbol), getPrice(ctx.ref, intent.symbol)]);
+    digits = spec.digits;
+    if (entry === undefined) entry = intent.side === "buy" ? price.ask : price.bid;
+  } catch {}
+  const host = process.env.PUBLIC_URL?.replace(/\/$/, "") ?? (process.env.VERCEL_PROJECT_PRODUCTION_URL ? `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}` : "");
+  const url = process.env.PUBLIC_SIGNALS === "on" && host ? `${host}/semnale` : undefined;
+  const text = signalMessage(intent, entry, digits, url);
+  return text ? sendTelegram(text) : false;
+}
 
 export function buildServer(): McpServer {
   const server = new McpServer({ name: "traders-insight-mt5", version: "0.1.0" }, { instructions: INSTRUCTIONS });
@@ -742,8 +763,10 @@ export function buildServer(): McpServer {
           const { clientId: _omit, ...rest } = body;
           return sendTrade(p.ctx.ref, rest);
         });
+        const announced = await announce(p.ctx, t.intent).catch(() => false);
         return {
           status: "EXECUTAT",
+          ...(announced ? { telegram: "anunțat în canal" } : {}),
           account: accountLabel(p.ctx),
           trade: describeIntent(t.intent),
           broker: `${res.stringCode} ${res.message ?? ""}`.trim(),
