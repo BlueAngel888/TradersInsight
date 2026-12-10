@@ -2,6 +2,8 @@
 //
 // Required:
 //   METAAPI_TOKEN      MetaApi API token (read + trade access to the accounts).
+//                      Optional when every account is linked through the robot in
+//                      MT5 (see bridge.ts; needs KV_REST_API_URL/TOKEN from Upstash).
 //   MCP_PASSWORD       Password typed once when connecting Claude (min 12 chars).
 // Optional:
 //   AUTH_SECRET        Key that signs login and confirmation tokens. Derived from
@@ -74,6 +76,8 @@ export function requirePassword(e: Env = env()): string {
 export function signingKey(e: Env = env()): Buffer {
   if (e.authSecret.length >= 32) return Buffer.from(e.authSecret);
   // Derived key: changing the password or the MetaApi token logs Claude out.
+  // Without MetaApi (robot in MT5 only) it comes from the password alone.
+  if (!e.metaApiToken) return createHash("sha256").update(`traders-insight-mcp:no-metaapi:${requirePassword(e)}`).digest();
   return createHash("sha256").update(`traders-insight-mcp:${requireMetaApiToken(e)}:${requirePassword(e)}`).digest();
 }
 

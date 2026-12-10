@@ -6,6 +6,7 @@ import { usePathname } from "next/navigation";
 const LINKS = [
   { href: "/copytrade", label: "Copytrade" },
   { href: "/analiza", label: "Analiză" },
+  { href: "/mt5", label: "MT5" },
 ];
 
 export function Nav() {
