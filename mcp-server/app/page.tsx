@@ -1,4 +1,5 @@
 import { env } from "@/lib/config";
+import { redisReady } from "@/lib/redis";
 
 export const dynamic = "force-dynamic";
 
@@ -6,7 +7,8 @@ export const dynamic = "force-dynamic";
 export default function Home() {
   const e = env();
   const rows: [string, boolean, string][] = [
-    ["METAAPI_TOKEN", !!e.metaApiToken, "tokenul MetaApi"],
+    ["METAAPI_TOKEN", !!e.metaApiToken, "tokenul MetaApi (opțional dacă folosești doar robotul din MT5)"],
+    ["KV_REST_API_URL", redisReady(), "baza Redis (Upstash) pentru robotul din MT5"],
     ["MCP_PASSWORD", e.password.length >= 12, "parola de conectare (min. 12 caractere)"],
   ];
   return (

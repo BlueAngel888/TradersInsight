@@ -293,7 +293,8 @@ export function buildServer(): McpServer {
     "list_accounts",
     {
       title: "Listează conturile MT5",
-      description: "Toate conturile MT5 din MetaApi (demo, cash, funded), cu starea conexiunii și dacă tranzacționarea e permisă pe fiecare.",
+      description:
+        "Toate conturile MT5 (din MetaApi și cele legate direct prin robotul din MT5), cu tipul (demo, cash, funded), starea conexiunii și dacă tranzacționarea e permisă pe fiecare.",
       inputSchema: {},
       annotations: { readOnlyHint: true },
     },
@@ -310,7 +311,11 @@ export function buildServer(): McpServer {
               } catch (e) {
                 note = e instanceof Error ? e.message : String(e);
               }
-            } else note = "Neporit în MetaApi: folosește deploy_account.";
+            } else
+              note =
+                a.region === "bridge"
+                  ? "Robotul din MT5 nu răspunde: Mac-ul e în sleep, MT5 e închis sau robotul nu e pe grafic."
+                  : "Neporit în MetaApi: folosește deploy_account.";
             const kind = info?.kind ?? classifyAccount({ name: a.name, server: a.server });
             const policy = info?.policy ?? tradingPolicy(a.login, kind);
             return {
@@ -318,6 +323,7 @@ export function buildServer(): McpServer {
               login: a.login,
               server: a.server,
               metaApiId: a.id,
+              connectedVia: a.region === "bridge" ? "robot în MT5 (direct)" : "MetaApi",
               state: a.state,
               connection: a.connectionStatus,
               kind,

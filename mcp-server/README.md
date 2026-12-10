@@ -51,11 +51,38 @@ Cu variabilele de mai jos, serverul aplică regulile unui challenge FundedNext p
 
 Limita zilnică se resetează la 00:00 ora serverului FundedNext (GMT+2, vara GMT+3) și include profitul închis în aceeași zi.
 
+## MT5 direct, fără MetaApi (robot în MT5)
+
+Un robot (EA) care rulează în terminalul MT5 de pe calculatorul tău (merge și pe Mac)
+întreabă serverul la câteva secunde dacă are ceva de făcut: citește contul, prețuri,
+lumânări și istoric, și plasează doar ordinele pe care serverul le-a verificat și tu
+le-ai confirmat. Toate uneltele și regulile de mai sus rămân la fel.
+
+- Calculatorul trebuie să stea pornit, **fără sleep**, cu MT5 deschis și robotul pe un grafic.
+  Pe termen lung un VPS Windows ieftin e mai sigur.
+- Serverul ține cererile într-o bază Redis mică (Upstash, din Vercel → Storage).
+  În repaus robotul întreabă la 5 secunde, adică o comandă Redis la fiecare întrebare.
+- Trailing stop-ul (break-even la +1R, apoi 1R în urma prețului) îl ține robotul în MT5.
+- Robotul refuză să pornească pe conturi prop (FundedNext etc.), iar serverul le respinge și el.
+- Același login în MetaApi și în robot: când robotul e online câștigă el, altfel MetaApi.
+
+Instalare:
+1. Vercel → proiect → *Storage* → *Upstash for Redis* → *Connect to project* (pune singur `KV_REST_API_URL` și `KV_REST_API_TOKEN`) → *Redeploy*.
+2. Deschide `/mt5` pe server (logat cu parola): acolo e cheia robotului și linkul de descărcare.
+3. În MT5: *Tools → Options → Expert Advisors* → bifează *Allow WebRequest for listed URL* și adaugă adresa serverului.
+4. Pune `TradersInsightBridge.mq5` în `MQL5/Experts`, compilează-l în MetaEditor, trage-l pe un grafic al contului demo, lipește cheia la `BridgeKey`, pornește *Algo Trading*.
+
+| Nume | Implicit | Ce face |
+|---|---|---|
+| `MT5_BACKEND` | `auto` | `auto` = robot unde e online, MetaApi în rest; `bridge` = doar robot; `metaapi` = doar MetaApi |
+| `BRIDGE_SECRET` | derivat | cheia robotului, dacă vrei să o alegi tu (min. 16 caractere) |
+| `KV_REST_API_URL`, `KV_REST_API_TOKEN` | — | baza Redis (sau `UPSTASH_REDIS_REST_URL` / `_TOKEN`) |
+
 ## Variabile de mediu (Vercel → Settings → Environment Variables)
 
 | Nume | Obligatoriu | Exemplu / implicit |
 |---|---|---|
-| `METAAPI_TOKEN` | da | tokenul din app.metaapi.cloud → API access |
+| `METAAPI_TOKEN` | da, dacă folosești MetaApi | tokenul din app.metaapi.cloud → API access |
 | `MCP_PASSWORD` | da | o parolă lungă, minim 12 caractere |
 | `TRADING_LOGINS` | nu | `12345678,87654321` — conturi cash/funded pe care permiți tranzacții |
 | `READONLY_LOGINS` | nu | conturi pe care nu se tranzacționează niciodată |
