@@ -193,7 +193,9 @@ export interface Deal {
   commission?: number;
   time: string;
   positionId?: string;
+  orderId?: string;
   comment?: string;
+  clientId?: string;
 }
 
 export const getPositions = (a: AccountRef) => call<Position[]>(`${accountUrl(a)}/positions`);
@@ -281,4 +283,16 @@ export async function sendTrade(a: AccountRef, body: Record<string, unknown>): P
   const r = await call<TradeResult>(`${accountUrl(a)}/trade`, { method: "POST", body: JSON.stringify(body) });
   if (!TRADE_OK.has(r.numericCode)) throw new MetaApiError(`Brokerul a refuzat: ${r.stringCode} (${r.numericCode}) ${r.message ?? ""}`.trim());
   return r;
+}
+
+export interface HistoryOrder extends Order {
+  positionId?: string;
+  doneTime?: string;
+  doneTimeOpen?: string;
+}
+
+/** Filled/cancelled orders: the opening order keeps the original SL/TP and comment. */
+export async function getHistoryOrders(a: AccountRef, from: Date, to: Date): Promise<HistoryOrder[]> {
+  const raw = await call<HistoryOrder[] | { historyOrders?: HistoryOrder[] }>(`${accountUrl(a)}/history-orders/time/${from.toISOString()}/${to.toISOString()}`);
+  return Array.isArray(raw) ? raw : (raw.historyOrders ?? []);
 }
