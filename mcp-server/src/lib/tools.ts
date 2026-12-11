@@ -527,7 +527,7 @@ export function buildServer(): McpServer {
         account: accountArg,
         symbols: z.array(z.string()).min(1).max(15).describe("Ex. [\"EURUSD\", \"XAUUSD\", \"GBPUSD\"]"),
         fibLevel: z.number().min(0.5).max(0.95).default(STRATEGY.fibLevel).describe("Nivelul de retragere pentru intrare."),
-        timeframes: z.array(tfArg).min(1).max(4).default(STRATEGY.ltfs).describe("Timeframe-urile pe care se caută doji-ul."),
+        timeframes: z.array(tfArg).min(1).max(5).default(STRATEGY.ltfs).describe("Timeframe-urile pe care se caută doji-ul."),
         requireDaily: z.boolean().default(false).describe("Cere și trendul de pe Daily aliniat."),
       },
       annotations: { readOnlyHint: true },

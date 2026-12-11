@@ -18,7 +18,7 @@
 //| Conturi prop (FundedNext etc.): doar cu AllowPropAccount=true.  |
 //+------------------------------------------------------------------+
 #property copyright "Traders Insight"
-#property version   "1.02"
+#property version   "1.03"
 #property description "Leagă MT5 direct de serverul Traders Insight (fără MetaApi)."
 
 #include <Trade\Trade.mqh>
@@ -30,7 +30,7 @@ input bool   AllowTrading = true;  // false = doar citire, fără ordine
 input bool   AllowPropAccount = false; // true = permite și conturi prop (FundedNext etc.); verifică regulile firmei!
 input bool   AdoptOpenTrades = true; // pune trailing și pe pozițiile strategiilor deschise înainte (comentariu B, A, FL)
 
-#define VERSION        "1.02"
+#define VERSION        "1.03"
 #define FAST_MS        500         // ritmul cât timp vin cereri
 #define FAST_WINDOW_S  60          // cât ține ritmul rapid după ultima cerere
 #define HEARTBEAT_S    30
@@ -576,6 +576,7 @@ string PriceJson(string sym, string &err)
 ENUM_TIMEFRAMES ParseTf(string tf)
   {
    if(tf == "1m")  return PERIOD_M1;
+   if(tf == "3m")  return PERIOD_M3;
    if(tf == "5m")  return PERIOD_M5;
    if(tf == "10m") return PERIOD_M10;
    if(tf == "15m") return PERIOD_M15;

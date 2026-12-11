@@ -298,7 +298,7 @@ export const getPrice = (a: AccountRef, symbol: string) =>
     ? viaBridge<SymbolPrice>(a, "price", { symbol })
     : call<SymbolPrice>(`${accountUrl(a)}/symbols/${encodeURIComponent(symbol)}/current-price`);
 
-export const TIMEFRAMES = ["1m", "5m", "10m", "15m", "30m", "1h", "4h", "1d", "1w", "1mn"] as const;
+export const TIMEFRAMES = ["1m", "3m", "5m", "10m", "15m", "30m", "1h", "4h", "1d", "1w", "1mn"] as const;
 export type Timeframe = (typeof TIMEFRAMES)[number];
 
 interface RawCandle {
@@ -313,6 +313,9 @@ interface RawCandle {
 
 export async function getCandles(a: AccountRef, symbol: string, timeframe: Timeframe, limit = 300): Promise<Candle[]> {
   assertDeployed(a);
+  // MetaApi has no 3-minute candles; the robot in MT5 has (PERIOD_M3).
+  if (timeframe === "3m" && !isBridge(a))
+    throw new MetaApiError("Lumânările de 3m merg doar prin robotul din MT5 (MetaApi nu le are). Folosește 1m sau 5m pe acest cont.");
   if (isBridge(a)) {
     const rows = await bridgeRpc<RawCandle[]>(a.login, "candles", { symbol, tf: timeframe, limit: Math.min(Math.max(limit, 1), 1000) }, { timeoutMs: 30_000 });
     return toCandles(rows);
