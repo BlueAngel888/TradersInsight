@@ -93,10 +93,12 @@ export async function handlePoll(body: PollBody, now = Date.now()): Promise<Poll
       version: body.hb.version ? String(body.hb.version) : undefined,
       at: now,
     };
-    // FundedNext and other prop firms ban EAs without their paid add-on: never take such an account.
-    if (bridgeAccountKind(hb) === "funded")
-      return { status: 403, text: "STOP Cont de la o firmă prop (FundedNext etc.): robotul nu are voie pe acest cont. Scoate-l de pe grafic." };
-    cmds.push(["SET", hbKey(login), JSON.stringify(hb), "EX", HEARTBEAT_TTL_S], ["SADD", LOGINS, login]);
+    // Prop and real accounts are accepted (Florin's own choice, 2026-12-11). They stay
+    // read-only for trades until their login is in TRADING_LOGINS (config.ts).
+    // A terminal that is not logged in to its broker reports an empty account
+    // (no currency, balance 0). Treat it as offline so MetaApi keeps serving the account.
+    if (hb.currency) cmds.push(["SET", hbKey(login), JSON.stringify(hb), "EX", HEARTBEAT_TTL_S], ["SADD", LOGINS, login]);
+    else cmds.push(["DEL", hbKey(login)]);
   }
   for (const r of body.results ?? []) {
     const id = String(r.id ?? "");

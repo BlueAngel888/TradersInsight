@@ -15,10 +15,10 @@
 //|     lipește BridgeKey (de pe pagina /mt5 a serverului)           |
 //|     și pornește Algo Trading.                                    |
 //|                                                                  |
-//| NU îl pune pe conturi FundedNext / prop: refuză să pornească.    |
+//| Conturi prop (FundedNext etc.): doar cu AllowPropAccount=true.  |
 //+------------------------------------------------------------------+
 #property copyright "Traders Insight"
-#property version   "1.00"
+#property version   "1.02"
 #property description "Leagă MT5 direct de serverul Traders Insight (fără MetaApi)."
 
 #include <Trade\Trade.mqh>
@@ -27,8 +27,10 @@ input string ServerUrl    = "https://traders-insight-mcp.vercel.app"; // Adresa 
 input string BridgeKey    = "";    // Cheia de pe pagina /mt5 (secretă)
 input int    IdleSeconds  = 5;     // Cât de des întreabă serverul când nu are de lucru
 input bool   AllowTrading = true;  // false = doar citire, fără ordine
+input bool   AllowPropAccount = false; // true = permite și conturi prop (FundedNext etc.); verifică regulile firmei!
+input bool   AdoptOpenTrades = true; // pune trailing și pe pozițiile strategiilor deschise înainte (comentariu B, A, FL)
 
-#define VERSION        "1.00"
+#define VERSION        "1.02"
 #define FAST_MS        500         // ritmul cât timp vin cereri
 #define FAST_WINDOW_S  60          // cât ține ritmul rapid după ultima cerere
 #define HEARTBEAT_S    30
@@ -58,9 +60,9 @@ int OnInit()
       Alert("Traders Insight: lipsește BridgeKey. O găsești pe pagina /mt5 a serverului.");
       return(INIT_PARAMETERS_INCORRECT);
      }
-   if(IsPropAccount())
+   if(IsPropAccount() && !AllowPropAccount)
      {
-      Alert("Traders Insight: cont de la o firmă prop (FundedNext etc.). Robotul NU are voie aici. Pune-l pe contul demo.");
+      Alert("Traders Insight: cont de la o firmă prop (FundedNext etc.). Ca să-l legi, pune AllowPropAccount=true. Atenție: unele firme interzic EA-urile fără add-on.");
       return(INIT_FAILED);
      }
    g_trade.SetDeviationInPoints(30);
@@ -78,8 +80,15 @@ void OnDeinit(const int reason)
    Comment("");
   }
 
+ulong g_nextAdoptMs = 0;
+
 void OnTimer()
   {
+   if(AdoptOpenTrades && AllowTrading && GetTickCount64() >= g_nextAdoptMs)
+     {
+      AdoptPositions();
+      g_nextAdoptMs = GetTickCount64() + 10000;
+     }
    ManageTrailing();
    if(GetTickCount64() >= g_nextPollMs)
       Poll();
@@ -816,6 +825,68 @@ void AddTrailing(ulong ticket, int side, string steps)
    g_tSteps[n] = steps;
    g_tMiss[n] = 0;
    SaveTrailing();
+  }
+
+bool HasTrailing(ulong ticket)
+  {
+   for(int i = 0; i < ArraySize(g_tTicket); i++)
+      if(g_tTicket[i] == ticket)
+         return true;
+   return false;
+  }
+
+bool IsStrategyComment(string c)
+  {
+   StringToUpper(c);
+   if(StringFind(c, "TEST") == 0)
+      return false;
+   return StringFind(c, "FL") == 0 || StringFind(c, "B") == 0 || StringFind(c, "A") == 0;
+  }
+
+// Pozițiile deschise înainte de robot (de ex. prin MetaApi) nu au plan de trailing.
+// Le facem unul din SL-ul inițial al ordinului care le-a deschis: la +1R break-even,
+// apoi 1R în urma prețului, din 0,5R în 0,5R, până la TP.
+void AdoptPositions()
+  {
+   for(int p = PositionsTotal() - 1; p >= 0; p--)
+     {
+      ulong t = PositionGetTicket(p);
+      if(t == 0)
+         continue;
+      ulong id = (ulong)PositionGetInteger(POSITION_IDENTIFIER);
+      if(HasTrailing(id) || !IsStrategyComment(PositionGetString(POSITION_COMMENT)))
+         continue;
+      string sym = PositionGetString(POSITION_SYMBOL);
+      int side = PositionGetInteger(POSITION_TYPE) == POSITION_TYPE_BUY ? 1 : -1;
+      double entry = PositionGetDouble(POSITION_PRICE_OPEN);
+      double tp = PositionGetDouble(POSITION_TP);
+      double sl0 = PositionGetDouble(POSITION_SL);
+      if(HistorySelectByPosition(id))
+         for(int k = 0; k < HistoryOrdersTotal(); k++)
+           {
+            ulong o = HistoryOrderGetTicket(k);
+            if(o == id && HistoryOrderGetDouble(o, ORDER_SL) > 0)
+               sl0 = HistoryOrderGetDouble(o, ORDER_SL);
+           }
+      if(!PositionSelectByTicket(t))
+         continue;
+      double r = side > 0 ? entry - sl0 : sl0 - entry;
+      if(sl0 <= 0 || r <= 0)
+         continue; // fără SL inițial pe pierdere nu știm cât e 1R
+      double target = tp > 0 ? MathAbs(tp - entry) / r : 3;
+      int digits = (int)SymbolInfoInteger(sym, SYMBOL_DIGITS);
+      string steps = "";
+      for(double k = 1; k < target - 1e-9; k += 0.5)
+        {
+         if(steps != "")
+            steps += ",";
+         steps += DoubleToString(entry + side * k * r, digits) + ":" + DoubleToString(entry + side * (k - 1) * r, digits);
+        }
+      if(steps == "")
+         continue;
+      AddTrailing(id, side, steps);
+      PrintFormat("Traders Insight: trailing activat pe %s #%I64u (SL inițial %s, 1R = %s)", sym, t, DoubleToString(sl0, digits), DoubleToString(r, digits));
+     }
   }
 
 void RemoveTrailing(int i)
