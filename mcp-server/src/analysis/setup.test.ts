@@ -103,6 +103,12 @@ describe("detectSetup", () => {
     expect(detectSetup({ h4: up, h1: up, ltf }).setup?.status).toBe("expired");
     expect(detectSetup({ h4: up, h1: up, ltf }, { maxAgeMinutes: 600 }).setup?.status).toBe("waiting");
   });
+  it("ignores a doji older than maxDojiAgeHours", () => {
+    const ltf = bullishLtf();
+    expect(detectSetup({ h4: up, h1: up, ltf }).setup).not.toBeNull();
+    // bars are 1 minute apart; the doji is ~14 minutes before the last bar
+    expect(detectSetup({ h4: up, h1: up, ltf }, { maxDojiAgeHours: 0.1 }).setup).toBeNull();
+  });
   it("does nothing when the HTF trend is not aligned", () => {
     const r = detectSetup({ d1: up, h4: trending(-1), h1: up, ltf: bullishLtf() });
     expect(r.setup).toBeNull();

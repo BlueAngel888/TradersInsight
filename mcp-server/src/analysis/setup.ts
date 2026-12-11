@@ -28,6 +28,8 @@ export interface SetupOptions {
   rewardRatios: number[];
   /** A waiting setup expires this long after the impulse extreme. Default: 90 min on 10m+ bars, 45 min on smaller ones. */
   maxAgeMinutes?: number;
+  /** Ignore dojis older than this (stocks trade ~6.5 h a day, so a bar count alone reaches back days). */
+  maxDojiAgeHours: number;
 }
 
 export const DEFAULT_SETUP_OPTIONS: SetupOptions = {
@@ -37,6 +39,7 @@ export const DEFAULT_SETUP_OPTIONS: SetupOptions = {
   minImpulseRanges: 3,
   fibLevel: 0.786,
   rewardRatios: [2, 3],
+  maxDojiAgeHours: 24,
 };
 
 export interface HtfTrend {
@@ -86,8 +89,10 @@ export function isDoji(c: Candle, ratio: number): boolean {
 /** Most recent doji on `ltf` that swept liquidity in favour of `direction`. */
 export function findLiquidityDoji(ltf: Candle[], direction: Direction, o: SetupOptions) {
   const start = Math.max(o.liquidityLookback, ltf.length - o.searchBars);
+  const oldest = ltf.length ? ltf[ltf.length - 1].time - o.maxDojiAgeHours * 3600 : 0;
   for (let i = ltf.length - 2; i >= start; i--) {
     const c = ltf[i];
+    if (c.time < oldest) break;
     if (!isDoji(c, o.dojiBodyRatio)) continue;
     const prior = ltf.slice(i - o.liquidityLookback, i);
     if (direction === "bullish") {
