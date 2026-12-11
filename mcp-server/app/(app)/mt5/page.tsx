@@ -57,7 +57,10 @@ export default async function Mt5Page() {
         <p>
           Cheia robotului: <code style={{ userSelect: "all", wordBreak: "break-all" }}>{bridgeKey()}</code>
         </p>
-        <p>Nu pune robotul pe contul FundedNext: regulile lor interzic EA-urile fără add-on plătit. Serverul refuză oricum conturile prop.</p>
+        <p>
+          Conturile prop (FundedNext etc.) merg doar cu <code>AllowPropAccount=true</code> în robot. Verifică regulile firmei: FundedNext interzice
+          EA-urile fără add-on. Conturile cash și prop rămân doar-citire până pui login-ul în <code>TRADING_LOGINS</code>.
+        </p>
       </section>
     </main>
   );

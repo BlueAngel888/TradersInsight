@@ -93,9 +93,8 @@ export async function handlePoll(body: PollBody, now = Date.now()): Promise<Poll
       version: body.hb.version ? String(body.hb.version) : undefined,
       at: now,
     };
-    // FundedNext and other prop firms ban EAs without their paid add-on: never take such an account.
-    if (bridgeAccountKind(hb) === "funded")
-      return { status: 403, text: "STOP Cont de la o firmă prop (FundedNext etc.): robotul nu are voie pe acest cont. Scoate-l de pe grafic." };
+    // Prop and real accounts are accepted (Florin's own choice, 2026-12-11). They stay
+    // read-only for trades until their login is in TRADING_LOGINS (config.ts).
     cmds.push(["SET", hbKey(login), JSON.stringify(hb), "EX", HEARTBEAT_TTL_S], ["SADD", LOGINS, login]);
   }
   for (const r of body.results ?? []) {

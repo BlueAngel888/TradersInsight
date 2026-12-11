@@ -15,10 +15,10 @@
 //|     lipește BridgeKey (de pe pagina /mt5 a serverului)           |
 //|     și pornește Algo Trading.                                    |
 //|                                                                  |
-//| NU îl pune pe conturi FundedNext / prop: refuză să pornească.    |
+//| Conturi prop (FundedNext etc.): doar cu AllowPropAccount=true.  |
 //+------------------------------------------------------------------+
 #property copyright "Traders Insight"
-#property version   "1.01"
+#property version   "1.02"
 #property description "Leagă MT5 direct de serverul Traders Insight (fără MetaApi)."
 
 #include <Trade\Trade.mqh>
@@ -27,9 +27,10 @@ input string ServerUrl    = "https://traders-insight-mcp.vercel.app"; // Adresa 
 input string BridgeKey    = "";    // Cheia de pe pagina /mt5 (secretă)
 input int    IdleSeconds  = 5;     // Cât de des întreabă serverul când nu are de lucru
 input bool   AllowTrading = true;  // false = doar citire, fără ordine
+input bool   AllowPropAccount = false; // true = permite și conturi prop (FundedNext etc.); verifică regulile firmei!
 input bool   AdoptOpenTrades = true; // pune trailing și pe pozițiile strategiilor deschise înainte (comentariu B, A, FL)
 
-#define VERSION        "1.01"
+#define VERSION        "1.02"
 #define FAST_MS        500         // ritmul cât timp vin cereri
 #define FAST_WINDOW_S  60          // cât ține ritmul rapid după ultima cerere
 #define HEARTBEAT_S    30
@@ -59,9 +60,9 @@ int OnInit()
       Alert("Traders Insight: lipsește BridgeKey. O găsești pe pagina /mt5 a serverului.");
       return(INIT_PARAMETERS_INCORRECT);
      }
-   if(IsPropAccount())
+   if(IsPropAccount() && !AllowPropAccount)
      {
-      Alert("Traders Insight: cont de la o firmă prop (FundedNext etc.). Robotul NU are voie aici. Pune-l pe contul demo.");
+      Alert("Traders Insight: cont de la o firmă prop (FundedNext etc.). Ca să-l legi, pune AllowPropAccount=true. Atenție: unele firme interzic EA-urile fără add-on.");
       return(INIT_FAILED);
      }
    g_trade.SetDeviationInPoints(30);

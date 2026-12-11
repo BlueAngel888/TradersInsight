@@ -63,7 +63,7 @@ le-ai confirmat. Toate uneltele și regulile de mai sus rămân la fel.
 - Serverul ține cererile într-o bază Redis mică (Upstash, din Vercel → Storage).
   În repaus robotul întreabă la 5 secunde, adică o comandă Redis la fiecare întrebare.
 - Trailing stop-ul (break-even la +1R, apoi 1R în urma prețului) îl ține robotul în MT5.
-- Robotul refuză să pornească pe conturi prop (FundedNext etc.), iar serverul le respinge și el.
+- Conturi prop (FundedNext etc.): robotul pornește pe ele doar cu `AllowPropAccount=true`. Cash și prop rămân doar-citire până pui login-ul în `TRADING_LOGINS`.
 - Același login în MetaApi și în robot: când robotul e online câștigă el, altfel MetaApi.
 
 Instalare:

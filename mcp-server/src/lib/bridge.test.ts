@@ -71,11 +71,11 @@ describe("poll", () => {
     expect((await handlePoll({ login: "abc" })).status).toBe(400);
   });
 
-  it("refuses prop-firm accounts (FundedNext bans EAs)", async () => {
+  it("accepts prop-firm accounts (read-only until TRADING_LOGINS)", async () => {
+    replies = ["OK", 1, null];
     const r = await handlePoll({ login: "14168342", hb: { server: "FundedNext-Server", company: "FundedNext", tradeMode: "ACCOUNT_TRADE_MODE_DEMO" } });
-    expect(r.status).toBe(403);
-    expect(r.text.startsWith("STOP")).toBe(true);
-    expect(calls).toHaveLength(0);
+    expect(r.status).toBe(200);
+    expect(calls[0][0][1]).toBe("br:hb:14168342");
   });
 
   it("stores answers and heartbeat, then hands out queued requests", async () => {
