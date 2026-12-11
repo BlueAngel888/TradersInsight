@@ -95,7 +95,10 @@ export async function handlePoll(body: PollBody, now = Date.now()): Promise<Poll
     };
     // Prop and real accounts are accepted (Florin's own choice, 2026-12-11). They stay
     // read-only for trades until their login is in TRADING_LOGINS (config.ts).
-    cmds.push(["SET", hbKey(login), JSON.stringify(hb), "EX", HEARTBEAT_TTL_S], ["SADD", LOGINS, login]);
+    // A terminal that is not logged in to its broker reports an empty account
+    // (no currency, balance 0). Treat it as offline so MetaApi keeps serving the account.
+    if (hb.currency) cmds.push(["SET", hbKey(login), JSON.stringify(hb), "EX", HEARTBEAT_TTL_S], ["SADD", LOGINS, login]);
+    else cmds.push(["DEL", hbKey(login)]);
   }
   for (const r of body.results ?? []) {
     const id = String(r.id ?? "");

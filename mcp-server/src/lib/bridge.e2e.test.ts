@@ -52,7 +52,7 @@ const sent: string[] = [];
 
 /** One poll of a fake EA: answers every request it got on the previous poll. */
 async function eaPoll(answers: { id: string; ok: boolean; data?: unknown; error?: string }[], hb = false) {
-  const r = await handlePoll({ login: LOGIN, results: answers, hb: hb ? { server: "MetaQuotes-Demo", company: "MetaQuotes Ltd.", name: "demo100k", tradeMode: "ACCOUNT_TRADE_MODE_DEMO" } : undefined });
+  const r = await handlePoll({ login: LOGIN, results: answers, hb: hb ? { server: "MetaQuotes-Demo", company: "MetaQuotes Ltd.", currency: "USD", name: "demo100k", tradeMode: "ACCOUNT_TRADE_MODE_DEMO" } : undefined });
   return r.text ? r.text.split("\n") : [];
 }
 

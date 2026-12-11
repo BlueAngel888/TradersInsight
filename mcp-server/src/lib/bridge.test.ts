@@ -73,7 +73,7 @@ describe("poll", () => {
 
   it("accepts prop-firm accounts (read-only until TRADING_LOGINS)", async () => {
     replies = ["OK", 1, null];
-    const r = await handlePoll({ login: "14168342", hb: { server: "FundedNext-Server", company: "FundedNext", tradeMode: "ACCOUNT_TRADE_MODE_DEMO" } });
+    const r = await handlePoll({ login: "14168342", hb: { server: "FundedNext-Server", company: "FundedNext", currency: "USD", tradeMode: "ACCOUNT_TRADE_MODE_DEMO" } });
     expect(r.status).toBe(200);
     expect(calls[0][0][1]).toBe("br:hb:14168342");
   });
@@ -81,7 +81,7 @@ describe("poll", () => {
   it("stores answers and heartbeat, then hands out queued requests", async () => {
     replies = ["OK", 1, "OK", ["id1\tinfo\t", "id2\tprice\tsymbol=XAUUSD"]];
     const r = await handlePoll(
-      { login: "116714995", hb: { server: "MetaQuotes-Demo", company: "MetaQuotes Ltd.", tradeMode: "ACCOUNT_TRADE_MODE_DEMO" }, results: [{ id: "id0abc", ok: true, data: { bid: 1 } }, { id: "bad id!", ok: true }] },
+      { login: "116714995", hb: { server: "MetaQuotes-Demo", company: "MetaQuotes Ltd.", currency: "USD", tradeMode: "ACCOUNT_TRADE_MODE_DEMO" }, results: [{ id: "id0abc", ok: true, data: { bid: 1 } }, { id: "bad id!", ok: true }] },
       1_000,
     );
     expect(r).toEqual({ status: 200, text: "id1\tinfo\t\nid2\tprice\tsymbol=XAUUSD" });
@@ -92,6 +92,12 @@ describe("poll", () => {
     expect(cmds[2]).toEqual(["SET", "br:r:id0abc", JSON.stringify({ ok: true, data: { bid: 1 } }), "EX", 120]);
     expect(cmds[3]).toEqual(["LPOP", "br:q:116714995", 50]);
     expect(cmds).toHaveLength(4); // the malformed id is dropped
+  });
+
+  it("a terminal not logged in to its broker counts as offline", async () => {
+    replies = [1, null];
+    await handlePoll({ login: "116714995", hb: { server: "metaquotes-demo", company: "", currency: "", tradeMode: "ACCOUNT_TRADE_MODE_DEMO" } });
+    expect(calls[0]).toEqual([["DEL", "br:hb:116714995"], ["LPOP", "br:q:116714995", 50]]);
   });
 
   it("an idle poll costs one Redis command", async () => {
