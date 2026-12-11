@@ -4,7 +4,8 @@
 //      bullish setup / high for a bearish one) and closed back inside.
 //   3. An impulse leaves the doji in the HTF direction.
 //   4. Fibonacci from the doji extreme to the impulse extreme; entry is a limit
-//      at the 0.786 retracement.
+//      at the fib retracement (0.768 for Florin).
+//   Invalid if price passed the stop after the doji; expired when too old.
 //   5. Confluence: unmitigated order blocks, unfilled FVGs, confirmed S/R and
 //      volume-profile nodes near the entry.
 //   6. Stop beyond the doji (fib 1.0), targets at 1:2 and 1:3.
@@ -25,6 +26,8 @@ export interface SetupOptions {
   minImpulseRanges: number;
   fibLevel: number;
   rewardRatios: number[];
+  /** A waiting setup expires this long after the impulse extreme. Default: 90 min on 10m+ bars, 45 min on smaller ones. */
+  maxAgeMinutes?: number;
 }
 
 export const DEFAULT_SETUP_OPTIONS: SetupOptions = {
@@ -45,7 +48,7 @@ export interface HtfTrend {
 
 export interface Setup {
   direction: Direction;
-  status: "waiting" | "triggered" | "invalidated";
+  status: "waiting" | "triggered" | "invalidated" | "expired";
   dojiIndex: number;
   dojiTime: number;
   swept: number; // liquidity level taken by the doji wick
@@ -131,12 +134,19 @@ export function detectSetup(
   const risk = Math.abs(entry - stopLoss);
   const targets = o.rewardRatios.map((ratio) => ({ ratio, price: bull ? entry + risk * ratio : entry - risk * ratio }));
 
-  // Status after the impulse extreme.
-  const pullback = after.slice(extIdx + 1);
+  // Invalidated if ANY candle after the doji went past the stop, including the
+  // ones before the impulse extreme (e.g. a news spike, then a new low).
   let status: Setup["status"] = "waiting";
-  for (const c of pullback) {
-    if (bull ? c.low <= stopLoss : c.high >= stopLoss) { status = "invalidated"; break; }
-    if (bull ? c.low <= entry : c.high >= entry) status = "triggered";
+  if (after.some((c) => (bull ? c.low <= stopLoss : c.high >= stopLoss))) status = "invalidated";
+  else {
+    for (const c of after.slice(extIdx + 1)) if (bull ? c.low <= entry : c.high >= entry) status = "triggered";
+  }
+  // Too old: the limit would sit at a stale level.
+  if (status === "waiting") {
+    const barSec = ltf.length > 1 ? ltf[ltf.length - 1].time - ltf[ltf.length - 2].time : 60;
+    const maxAge = (o.maxAgeMinutes ?? (barSec >= 600 ? 90 : 45)) * 60;
+    const now = ltf[ltf.length - 1].time + barSec;
+    if (now - after[extIdx].time > maxAge) status = "expired";
   }
 
   const confluence: string[] = [];
@@ -156,7 +166,14 @@ export function detectSetup(
 
   return {
     trend,
-    reason: status === "invalidated" ? "Setup invalidat: prețul a trecut de doji." : status === "triggered" ? "Prețul a atins 0.786." : "Aștept retragerea la 0.786.",
+    reason:
+      status === "invalidated"
+        ? "Setup invalidat: după doji prețul a trecut de SL."
+        : status === "expired"
+          ? "Setup expirat: a trecut prea mult de la vârful mișcării."
+          : status === "triggered"
+            ? `Prețul a atins ${o.fibLevel}.`
+            : `Aștept retragerea la ${o.fibLevel}.`,
     setup: {
       direction: dir,
       status,

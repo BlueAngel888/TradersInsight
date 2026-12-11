@@ -83,6 +83,26 @@ describe("detectSetup", () => {
     const r = detectSetup({ d1: up, h4: up, h1: up, ltf: bullishLtf(first.stopLoss - 0.1) });
     expect(r.setup?.status).toBe("invalidated");
   });
+  it("is invalidated by a spike through the stop before the impulse extreme", () => {
+    const ltf = bullishLtf();
+    const d = ltf[30];
+    // candle 33 dips below the doji low, then the rally continues to a new high
+    ltf[33] = { ...ltf[33], low: d.low - 0.2 };
+    expect(detectSetup({ h4: up, h1: up, ltf }).setup?.status).toBe("invalidated");
+  });
+  it("expires when the impulse extreme is too old", () => {
+    const first = detectSetup({ h4: up, h1: up, ltf: bullishLtf() }).setup!;
+    const ltf = bullishLtf();
+    let p = ltf[ltf.length - 1].close;
+    for (let i = 45; i < 100; i++) {
+      // quiet drift above the entry, no new high
+      ltf.push(bar(i, p, p + 0.05, p - 0.1, p - 0.02));
+      p -= 0.02;
+    }
+    expect(p).toBeGreaterThan(first.entry);
+    expect(detectSetup({ h4: up, h1: up, ltf }).setup?.status).toBe("expired");
+    expect(detectSetup({ h4: up, h1: up, ltf }, { maxAgeMinutes: 600 }).setup?.status).toBe("waiting");
+  });
   it("does nothing when the HTF trend is not aligned", () => {
     const r = detectSetup({ d1: up, h4: trending(-1), h1: up, ltf: bullishLtf() });
     expect(r.setup).toBeNull();
