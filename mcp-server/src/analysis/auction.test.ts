@@ -168,6 +168,16 @@ describe("replayVirtual", () => {
     const m1 = [1, 2, 3].map((i) => bar(t0 + i * 60, 100, 100.1, 99.9, 100.05));
     expect(replayVirtual(m1, base, t0 + 600)).toMatchObject({ status: "scratch" });
   });
+  it("moves the stop to break-even after +1R and exits there", () => {
+    const m1 = [bar(t0 + 60, 100, 100.6, 99.9, 100.5), bar(t0 + 120, 100.5, 101.2, 100.4, 101.1), bar(t0 + 180, 101.1, 101.2, 98.9, 99.0)];
+    expect(replayVirtual(m1, base, t0 + 600)).toMatchObject({ status: "be", resultR: 0, originalStatus: "sl", originalR: -1 });
+  });
+  it("trails 1R behind in 0.5R steps once +1.5R is reached", () => {
+    const tp = { ...base, takeProfit: 105 };
+    const m1 = [bar(t0 + 60, 100, 100.6, 99.9, 100.5), bar(t0 + 120, 100.5, 102.6, 100.4, 102.5), bar(t0 + 180, 102.5, 102.6, 101.0, 101.2)];
+    // best +2.6R → lock floor(2.6/0.5)*0.5 - 1 = 1.5R → exit 101.5
+    expect(replayVirtual(m1, tp, t0 + 600)).toMatchObject({ status: "trail", resultR: 1.5 });
+  });
   it("stays open while bars are missing", () => {
     expect(replayVirtual([], base, t0 + 600).status).toBe("open");
   });

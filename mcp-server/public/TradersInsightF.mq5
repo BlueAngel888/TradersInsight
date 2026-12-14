@@ -20,7 +20,7 @@
 //| să fie deja în Tools > Options > Expert Advisors > WebRequest.   |
 //+------------------------------------------------------------------+
 #property copyright "Traders Insight"
-#property version   "1.00"
+#property version   "1.10"
 #property description "Strategia F-lite rulată continuu (Auction Market Theory aproximat)."
 
 #include <Trade\Trade.mqh>
@@ -37,7 +37,7 @@ input int    MaxLossesDay  = 3;       // Stop pe zi după atâtea pierderi
 input bool   PushNotify    = true;    // Notificări pe telefon (Tools > Options > Notifications)
 input bool   AllowPropAccount = false; // true = și pe conturi prop (verifică regulile firmei!)
 
-#define VERSION "F-lite v1 / EA 1.00"
+#define VERSION "F-lite v1.1 / EA 1.10"
 // Parametrii modelului (identici cu AUCTION_DEFAULTS din server).
 #define RTH_START       570   // 09:30 NY
 #define RTH_END         960   // 16:00 NY
@@ -57,6 +57,11 @@ input bool   AllowPropAccount = false; // true = și pe conturi prop (verifică 
 #define SCRATCH_MIN_R   0.25
 #define MAX_RISK_ATR15  1.5
 #define NEWS_MIN        5
+// v1.1 trailing (Florin 14.12): BE la +1R, de la +1.5R stopul la 1R în urma celui mai bun preț, în pași de 0.5R; TP rămâne.
+#define BE_AT_R         1.0
+#define TRAIL_FROM_R    1.5
+#define TRAIL_DIST_R    1.0
+#define TRAIL_STEP_R    0.5
 #define GV              "TIF_"   // prefix variabile globale (stare persistentă)
 
 struct Bar
@@ -611,7 +616,10 @@ void OnSignal(Signal &s, long now)
             Post(StringFormat("{\"type\":\"error\",\"what\":\"ordin refuzat\",\"retcode\":%d,\"msg\":\"%s\"}", g_trade.ResultRetcode(), g_trade.ResultRetcodeDescription()));
         }
      }
-   S("open", 1); S("id", seq); S("side", s.side); S("entry", s.entry); S("sl", s.sl); S("tp", s.tp);
+   if(G("origOpen") > 0) // varianta fără trailing a trade-ului anterior era încă deschisă
+      Post(StringFormat("{\"type\":\"orig\",\"id\":\"F%d\",\"exit\":\"nerezolvat (trade nou)\",\"originalR\":null}", (int)G("origId")));
+   S("open", 1); S("id", seq); S("side", s.side); S("entry", s.entry); S("sl", s.sl); S("sl0", s.sl); S("tp", s.tp);
+   S("origOpen", 1); S("origId", seq); S("origEntry", s.entry); S("origSl", s.sl); S("origTp", s.tp); S("origSide", s.side);
    S("openT", (double)s.barT); S("riskMoney", riskMoney); S("gradeA", s.grade == "A" ? 1 : 0);
    S("real", mode == "real" ? 1 : 0); S("ticket", (double)ticket); S("mfe", 0); S("mae", 0);
    S("mr", s.model == "trend" ? 0 : 1);
@@ -638,26 +646,33 @@ double LotsFor(double riskMoney, double dist)
   }
 
 // Pe fiecare secundă: SL, TP, scratch, închidere la 15:55 NY.
+// Nivelul stopului în R față de intrare, după cel mai bun R atins; -1 = stopul inițial.
+double TrailLockR(double mfe)
+  {
+   if(mfe < BE_AT_R) return -1;
+   if(mfe < TRAIL_FROM_R) return 0;
+   return MathMax(0, MathFloor(mfe / TRAIL_STEP_R) * TRAIL_STEP_R - TRAIL_DIST_R);
+  }
+
+// Pe fiecare secundă: stop (inclusiv trailing), TP, scratch, închidere la 15:55 NY.
 void ManageOpen(long now)
   {
+   ManageOriginal(now);
    if(G("open") <= 0) return;
    int side = (int)G("side");
    double entry = G("entry"), sl = G("sl"), tp = G("tp");
-   double risk = MathAbs(entry - sl);
+   double risk = MathAbs(entry - G("sl0", sl));
    if(risk <= 0) { S("open", 0); return; }
    double bid = SymbolInfoDouble(SignalSymbol, SYMBOL_BID);
    double ask = SymbolInfoDouble(SignalSymbol, SYMBOL_ASK);
    if(bid <= 0 || ask <= 0) return;
    double px = side > 0 ? bid : ask; // prețul de ieșire
-   double r = (px - entry) * side / risk;
-   S("mfe", MathMax(G("mfe"), r));
-   S("mae", MathMin(G("mae"), r));
    bool real = G("real") > 0;
    ulong ticket = (ulong)G("ticket");
 
    if(real)
      {
-      // SL/TP sunt la broker; aici doar scratch, închiderea de sesiune și detectarea ieșirii.
+      // SL/TP sunt la broker; aici trailing, scratch, închiderea de sesiune și detectarea ieșirii.
       if(!PositionSelectByTicket(ticket))
         {
          double exitPx = px;
@@ -668,20 +683,51 @@ void ManageOpen(long now)
                if(HistoryDealGetInteger(d, DEAL_ENTRY) == DEAL_ENTRY_OUT) { exitPx = HistoryDealGetDouble(d, DEAL_PRICE); break; }
               }
          double rr = (exitPx - entry) * side / risk;
-         CloseF(rr >= 1.9 ? "tp" : (rr <= -0.9 ? "sl" : "closed"), exitPx, now);
+         CloseF(rr >= 1.9 ? "tp" : (MathAbs(sl - G("sl0")) > 1e-9 ? (MathAbs(sl - entry) < 1e-9 ? "be" : "trail") : (rr <= -0.9 ? "sl" : "closed")), exitPx, now);
          return;
         }
      }
    else
      {
-      if(side > 0 ? bid <= sl : ask >= sl) { CloseF("sl", sl, now); return; }
+      if(side > 0 ? bid <= sl : ask >= sl)
+        {
+         string why = MathAbs(sl - G("sl0")) < 1e-9 ? "sl" : (MathAbs(sl - entry) < 1e-9 ? "be" : "trail");
+         CloseF(why, sl, now);
+         return;
+        }
       if(side > 0 ? bid >= tp : ask <= tp) { CloseF("tp", tp, now); return; }
      }
+   double r = (px - entry) * side / risk;
+   S("mfe", MathMax(G("mfe"), r));
+   S("mae", MathMin(G("mae"), r));
+
+   // Trailing: mută stopul doar în favoarea trade-ului.
+   double lock = TrailLockR(G("mfe"));
+   if(lock >= 0)
+     {
+      double newSl = entry + side * lock * risk;
+      if(side > 0 ? newSl > sl + 1e-9 : newSl < sl - 1e-9)
+        {
+         bool ok = true;
+         if(real)
+           {
+            int dg = (int)SymbolInfoInteger(SignalSymbol, SYMBOL_DIGITS);
+            ok = g_trade.PositionModify(ticket, NormalizeDouble(newSl, dg), NormalizeDouble(tp, dg));
+           }
+         if(ok)
+           {
+            S("sl", newSl);
+            FileLog(StringFormat("F%d stop mutat la %.2f (%.1fR)", (int)G("id"), newSl, lock));
+           }
+        }
+     }
+
    long openT = (long)G("openT");
    long barsSince = (now - (openT + 60)) / 60; // bare de 1m complete după bara de trigger
    if(barsSince >= SCRATCH_BARS && G("scratchDone") < G("id") && G("mfe") < SCRATCH_MIN_R)
      {
       S("scratchDone", G("id"));
+      S("origOpen", 0); // scratch-ul e la fel în ambele variante
       if(real) g_trade.PositionClose(ticket);
       CloseF("scratch", px, now);
       return;
@@ -696,19 +742,49 @@ void ManageOpen(long now)
      }
   }
 
+// Varianta fără trailing (v1: stop inițial + TP), urmărită în paralel pentru comparație.
+void ManageOriginal(long now)
+  {
+   if(G("origOpen") <= 0) return;
+   int side = (int)G("origSide");
+   double entry = G("origEntry"), sl = G("origSl"), tp = G("origTp");
+   double risk = MathAbs(entry - sl);
+   double bid = SymbolInfoDouble(SignalSymbol, SYMBOL_BID);
+   double ask = SymbolInfoDouble(SignalSymbol, SYMBOL_ASK);
+   if(risk <= 0 || bid <= 0 || ask <= 0) return;
+   double px = side > 0 ? bid : ask;
+   string why = "";
+   double exitPx = px;
+   if(side > 0 ? bid <= sl : ask >= sl) { why = "sl"; exitPx = sl; }
+   else if(side > 0 ? bid >= tp : ask <= tp) { why = "tp"; exitPx = tp; }
+   else
+     {
+      int d, m;
+      NyClock(now, d, m);
+      if(m >= FLAT_BY) why = "session_close";
+     }
+   if(why == "") return;
+   S("origOpen", 0);
+   double rr = (exitPx - entry) * side / risk;
+   Post(StringFormat("{\"type\":\"orig\",\"id\":\"F%d\",\"exit\":\"%s\",\"originalR\":%.2f,\"at\":\"%s\"}", (int)G("origId"), why, rr, IsoUtc(now)));
+  }
+
 void CloseF(string why, double exitPx, long now)
   {
    int side = (int)G("side");
-   double entry = G("entry"), sl = G("sl");
-   double risk = MathAbs(entry - sl);
+   double entry = G("entry");
+   double risk = MathAbs(entry - G("sl0", G("sl")));
    double rr = risk > 0 ? (exitPx - entry) * side / risk : 0;
    double usd = rr * G("riskMoney");
    S("open", 0);
    S("netR", G("netR") + rr);
    if(rr < -0.05) { S("losses", G("losses") + 1); }
    if(why == "sl") S("consec", G("consec") + 1); else if(rr > 0) S("consec", 0);
-   string js = StringFormat("{\"type\":\"close\",\"id\":\"F%d\",\"mode\":\"%s\",\"exit\":\"%s\",\"exitPrice\":%.2f,\"resultR\":%.2f,\"usd\":%.2f,\"mfeR\":%.2f,\"maeR\":%.2f,\"at\":\"%s\"}",
-                            (int)G("id"), G("real") > 0 ? "real" : "virtual", why, exitPx, rr, usd, G("mfe"), G("mae"), IsoUtc(now));
+   // Dacă ieșirea e la TP, SL inițial sau sesiune, varianta fără trailing iese la fel.
+   if(why == "tp" || why == "sl" || why == "session_close") S("origOpen", 0);
+   string js = StringFormat("{\"type\":\"close\",\"id\":\"F%d\",\"mode\":\"%s\",\"exit\":\"%s\",\"exitPrice\":%.2f,\"resultR\":%.2f,\"usd\":%.2f,\"mfeR\":%.2f,\"maeR\":%.2f,\"originalR\":%s,\"at\":\"%s\"}",
+                            (int)G("id"), G("real") > 0 ? "real" : "virtual", why, exitPx, rr, usd, G("mfe"), G("mae"),
+                            G("origOpen") > 0 ? "null" : DoubleToString(rr, 2), IsoUtc(now));
    Post(js);
    Notify(StringFormat("F%d închis %s: %+.2fR (%+.0f USD)", (int)G("id"), why, rr, usd));
   }

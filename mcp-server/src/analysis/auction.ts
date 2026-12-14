@@ -15,7 +15,7 @@
 import type { Candle } from "./types";
 
 export const AUCTION_DEFAULTS = {
-  version: "F-lite v1",
+  version: "F-lite v1.1",
   timeZone: "America/New_York",
   rthStartMin: 9 * 60 + 30,
   rthEndMin: 16 * 60,
@@ -34,9 +34,23 @@ export const AUCTION_DEFAULTS = {
   scratchBars: 3, // exit flat if the trade has not worked within 3 bars
   scratchMinR: 0.25,
   maxRiskAtr15: 1.5, // skip if the stop is wider than 1.5 × ATR(14) on 15m
+  // v1.1 (Florin 14.12: trailing on all strategies): break-even at +1R, from
+  // +1.5R the stop trails 1R behind the best price in 0.5R steps; TP stays.
+  trailing: true,
+  beAtR: 1,
+  trailFromR: 1.5,
+  trailDistR: 1,
+  trailStepR: 0.5,
 } as const;
 
-export type AuctionParams = typeof AUCTION_DEFAULTS;
+export type AuctionParams = Omit<typeof AUCTION_DEFAULTS, "trailing"> & { trailing: boolean };
+
+/** Stop level in R (relative to entry) given the best excursion so far; null = original stop. */
+export function trailLockR(mfeR: number, p: AuctionParams = AUCTION_DEFAULTS): number | null {
+  if (!p.trailing || mfeR < p.beAtR) return null;
+  if (mfeR < p.trailFromR) return 0;
+  return Math.max(0, Math.floor(mfeR / p.trailStepR) * p.trailStepR - p.trailDistR);
+}
 
 interface NyClock {
   day: string; // YYYY-MM-DD in New York
@@ -404,10 +418,14 @@ export interface VirtualTrade {
 
 export interface VirtualOutcome {
   id: string;
-  status: "open" | "tp" | "sl" | "scratch" | "session_close";
+  status: "open" | "tp" | "sl" | "be" | "trail" | "scratch" | "session_close";
   exitPrice: number | null;
   exitAtUTC: string | null;
   resultR: number | null;
+  /** The same trade without trailing (v1 exits), for comparison. */
+  originalR: number | null;
+  originalStatus: string;
+  stopNow: number | null;
   maxFavorableR: number;
   maxAdverseR: number;
   note?: string;
@@ -415,10 +433,16 @@ export interface VirtualOutcome {
 
 /**
  * Replays a virtual trade on 1m bars: SL/TP (SL first if both inside one bar),
- * scratch if it has not gone scratchMinR in favour after scratchBars bars,
- * flat at flatByMin New York.
+ * trailing (stop moves only from the next bar), scratch if it has not gone
+ * scratchMinR in favour after scratchBars bars, flat at flatByMin New York.
  */
 export function replayVirtual(m1: Candle[], t: VirtualTrade, nowSec: number, p: AuctionParams = AUCTION_DEFAULTS): VirtualOutcome {
+  const main = replayOnce(m1, t, nowSec, p);
+  const orig = p.trailing ? replayOnce(m1, t, nowSec, { ...p, trailing: false }) : main;
+  return { ...main, originalR: orig.resultR, originalStatus: orig.status };
+}
+
+function replayOnce(m1: Candle[], t: VirtualTrade, nowSec: number, p: AuctionParams): Omit<VirtualOutcome, "originalR" | "originalStatus"> {
   const open = Math.floor(new Date(t.openedAtUTC.length <= 16 ? `${t.openedAtUTC}Z` : t.openedAtUTC).getTime() / 1000);
   const risk = Math.abs(t.entry - t.stopLoss);
   const dir = t.side === "buy" ? 1 : -1;
@@ -426,12 +450,17 @@ export function replayVirtual(m1: Candle[], t: VirtualTrade, nowSec: number, p: 
   let mfe = 0;
   let mae = 0;
   const iso = (s: number) => new Date(s * 1000).toISOString().slice(0, 16);
-  const done = (status: VirtualOutcome["status"], price: number, at: number, note?: string): VirtualOutcome => ({
+  const stopAt = () => {
+    const lock = trailLockR(mfe, p);
+    return lock === null ? t.stopLoss : t.entry + dir * lock * risk;
+  };
+  const done = (status: VirtualOutcome["status"], price: number, at: number, note?: string) => ({
     id: t.id,
     status,
     exitPrice: price,
     exitAtUTC: iso(at),
     resultR: round(((price - t.entry) * dir) / risk, 2),
+    stopNow: null,
     maxFavorableR: round(mfe, 2),
     maxAdverseR: round(mae, 2),
     note,
@@ -439,16 +468,21 @@ export function replayVirtual(m1: Candle[], t: VirtualTrade, nowSec: number, p: 
   for (let i = 0; i < bars.length; i++) {
     const c = bars[i];
     const ny = nyClock(c.time, p.timeZone);
+    const stop = stopAt(); // set by the bars before this one
+    const moved = stop !== t.stopLoss;
+    const slHit = dir > 0 ? c.low <= stop : c.high >= stop;
+    const tpHit = dir > 0 ? c.high >= t.takeProfit : c.low <= t.takeProfit;
     const fav = ((dir > 0 ? c.high : c.low) - t.entry) * dir;
     const adv = ((dir > 0 ? c.low : c.high) - t.entry) * dir;
-    mfe = Math.max(mfe, fav / risk);
     mae = Math.min(mae, adv / risk);
-    const slHit = dir > 0 ? c.low <= t.stopLoss : c.high >= t.stopLoss;
-    const tpHit = dir > 0 ? c.high >= t.takeProfit : c.low <= t.takeProfit;
-    if (slHit) return done("sl", t.stopLoss, c.time + 60, tpHit ? "SL și TP în aceeași lumânare: socotit SL" : undefined);
+    if (slHit) {
+      const kind = !moved ? "sl" : Math.abs(stop - t.entry) < 1e-9 ? "be" : "trail";
+      return done(kind, stop, c.time + 60, tpHit ? "stop și TP în aceeași lumânare: socotit stop" : undefined);
+    }
+    mfe = Math.max(mfe, fav / risk);
     if (tpHit) return done("tp", t.takeProfit, c.time + 60);
     if (i + 1 === p.scratchBars && mfe < p.scratchMinR) return done("scratch", c.close, c.time + 60, `fără progres ${p.scratchMinR}R în ${p.scratchBars} bare`);
     if (ny.min >= p.flatByMin) return done("session_close", c.close, c.time + 60);
   }
-  return { id: t.id, status: "open", exitPrice: null, exitAtUTC: null, resultR: null, maxFavorableR: round(mfe, 2), maxAdverseR: round(mae, 2) };
+  return { id: t.id, status: "open", exitPrice: null, exitAtUTC: null, resultR: null, stopNow: stopAt(), maxFavorableR: round(mfe, 2), maxAdverseR: round(mae, 2) };
 }

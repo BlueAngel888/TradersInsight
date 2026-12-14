@@ -13,7 +13,7 @@ export interface FEvent {
   [k: string]: unknown;
 }
 
-const ALLOWED_TYPES = new Set(["status", "open", "close", "error", "start", "skip"]);
+const ALLOWED_TYPES = new Set(["status", "open", "close", "error", "start", "skip", "orig"]);
 
 /** Validates and normalises an event posted by the robot. */
 export function parseFEvent(raw: unknown, now = new Date()): FEvent | string {
