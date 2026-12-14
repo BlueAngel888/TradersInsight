@@ -7,6 +7,7 @@ import { z } from "zod";
 import { detectSetup } from "../analysis/setup";
 import { summarizeFrame } from "../analysis/summary";
 import { AUCTION_DEFAULTS, evaluateAuction, replayVirtual } from "../analysis/auction";
+import { readFEvents } from "./fevents";
 import { signingKey } from "./config";
 import {
   accountContext,
@@ -770,6 +771,31 @@ export function buildServer(): McpServer {
           virtualTrades: openTrades.map((v) => replayVirtual(m1, v, nowSec)),
           params: AUCTION_DEFAULTS,
           note: "Aproximare fără order flow real (fără bid/ask agresor, footprint, CVD, big trades). Nu e sfat financiar.",
+        };
+      }),
+  );
+
+  server.registerTool(
+    "get_f_events",
+    {
+      title: "Evenimentele robotului F (TradersInsightF)",
+      description:
+        "Ce a făcut robotul TradersInsightF din MT5 (strategia F-lite rulată continuu pe Mac): stări la fiecare 15 minute, tranzacții deschise și închise (virtuale sau reale), erori. Cele mai noi primele. Cu since (ISO UTC) primești doar ce a venit după acel moment.",
+      inputSchema: {
+        since: z.string().optional().describe("Ex. 2026-12-14T15:00:00Z"),
+        limit: z.number().int().min(1).max(500).default(100),
+      },
+      annotations: { readOnlyHint: true },
+    },
+    ({ since, limit }) =>
+      safely(async () => {
+        const events = await readFEvents(limit, since);
+        const lastStatus = events.find((e) => e.type === "status");
+        return {
+          count: events.length,
+          robotLastSeen: events[0]?.at ?? "niciun eveniment",
+          lastStatus: lastStatus ?? null,
+          events,
         };
       }),
   );
