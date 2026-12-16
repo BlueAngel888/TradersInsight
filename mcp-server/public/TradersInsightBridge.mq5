@@ -18,7 +18,7 @@
 //| Conturi prop (FundedNext etc.): doar cu AllowPropAccount=true.  |
 //+------------------------------------------------------------------+
 #property copyright "Traders Insight"
-#property version   "1.04"
+#property version   "1.05"
 #property description "Leagă MT5 direct de serverul Traders Insight (fără MetaApi)."
 
 #include <Trade\Trade.mqh>
@@ -33,7 +33,7 @@ input double TrailBeR    = 0.5;    // Trailing: la +atâția R, SL la break-even
 input double TrailDistR  = 0.3;    // Trailing: apoi SL la atâția R în urma celui mai bun preț
 input double TrailStepR  = 0.1;    // Trailing: SL se mută din atâția în atâția R
 
-#define VERSION        "1.04"
+#define VERSION        "1.05"
 #define FAST_MS        500         // ritmul cât timp vin cereri
 #define FAST_WINDOW_S  60          // cât ține ritmul rapid după ultima cerere
 #define HEARTBEAT_S    30
@@ -756,6 +756,8 @@ string TradeJson(string &err)
       double tp = HasArg("tp") ? ArgD("tp") : PositionGetDouble(POSITION_TP);
       sent = g_trade.PositionModify(ticket, sl, tp);
       positionId = IntegerToString((long)ticket);
+      if(sent && HasArg("sl"))
+         ReplanAfterSlMove(ticket, sl, tp);
      }
    else if(a == "omod")
      {
@@ -953,6 +955,35 @@ void AdoptPositions()
       AddTrailing(id, side, steps);
       PrintFormat("Traders Insight: trailing activat pe %s #%I64u (SL inițial %s)", sym, t, DoubleToString(sl0, digits));
      }
+  }
+
+// O strategie a mutat SL-ul unei poziții cu trailing. Dacă noul SL e tot pe partea de
+// pierdere (un risc nou, nu un profit blocat), planul se reface cu 1R = intrare→SL nou.
+// Un SL mutat în profit (break-even sau mai sus) nu schimbă planul.
+void ReplanAfterSlMove(ulong ticket, double sl, double tp)
+  {
+   if(!PositionSelectByTicket(ticket))
+      return;
+   ulong id = (ulong)PositionGetInteger(POSITION_IDENTIFIER);
+   int side = PositionGetInteger(POSITION_TYPE) == POSITION_TYPE_BUY ? 1 : -1;
+   double entry = PositionGetDouble(POSITION_PRICE_OPEN);
+   if(sl <= 0 || (side > 0 ? sl >= entry : sl <= entry))
+      return;
+   string sym = PositionGetString(POSITION_SYMBOL);
+   string steps = BuildSteps(side, entry, sl, tp, (int)SymbolInfoInteger(sym, SYMBOL_DIGITS));
+   for(int i = 0; i < ArraySize(g_tTicket); i++)
+      if(g_tTicket[i] == id)
+        {
+         if(steps == "")
+            RemoveTrailing(i);
+         else
+           {
+            g_tSteps[i] = steps;
+            SaveTrailing();
+           }
+         PrintFormat("Traders Insight: SL mutat pe #%I64u, trailing refăcut cu 1R = %s", id, DoubleToString(MathAbs(entry - sl), (int)SymbolInfoInteger(sym, SYMBOL_DIGITS)));
+         return;
+        }
   }
 
 void RemoveTrailing(int i)
