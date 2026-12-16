@@ -73,7 +73,8 @@ const CODES = ["TEST", "FL", "LB", "A", "B", "F", "N", "O", "P", "R", "S", "T", 
 
 /** Strategy code from the order comment (B12, FLXAU, LB-EURUSD, P1EURUSD, SXAUUSD); MAN = no comment. */
 export function strategyCode(comment?: string): string {
-  const c = (comment ?? "").trim().toUpperCase();
+  // Orders sent through MetaApi come back as "TE_<id>:<comment>".
+  const c = (comment ?? "").trim().toUpperCase().replace(/^TE_[^:]*:/, "");
   if (!c) return "MAN";
   return CODES.find((k) => c.startsWith(k)) ?? c.slice(0, 4);
 }
