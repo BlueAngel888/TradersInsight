@@ -6,6 +6,8 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { detectSetup } from "../analysis/setup";
 import { summarizeFrame } from "../analysis/summary";
+import { AUCTION_DEFAULTS, evaluateAuction, replayVirtual } from "../analysis/auction";
+import { readFEvents } from "./fevents";
 import { signingKey } from "./config";
 import {
   accountContext,
@@ -715,6 +717,85 @@ export function buildServer(): McpServer {
           ...summary,
           confirmationCode,
           next: "Arată rezumatul utilizatorului și întreabă dacă confirmă. Doar după un „da” explicit apelează execute_trade cu acest confirmationCode.",
+        };
+      }),
+  );
+
+  server.registerTool(
+    "scan_auction",
+    {
+      title: "Strategia F-lite (Auction Market Theory, aproximare)",
+      description:
+        "Aproximarea modelului lui Fabio Valentini din lumânări + volum pe tick: (1) starea pieței față de value area-ul sesiunii NY anterioare (VAH/VAL/POC), VWAP-ul zilei și structura; (2) locația: LVN-urile impulsului (trend) sau ale piciorului de recâștigare după o licitație eșuată (mean reversion); (3) trigger: lumânare de 1m agresivă cu volum pe tick mare și delta proxy pozitivă. Întoarce semnalul (intrare, SL, TP la minim 2R) sau motivul pentru care nu e trade. Cu openTrades, rejoacă tranzacțiile virtuale pe 1m (TP, SL, scratch după 3 bare, închidere la 15:55 NY). Nu trimite ordine.",
+      inputSchema: {
+        account: accountArg,
+        symbol: symbolArg,
+        openTrades: z
+          .array(
+            z.object({
+              id: z.string(),
+              side: z.enum(["buy", "sell"]),
+              entry: z.number(),
+              stopLoss: z.number(),
+              takeProfit: z.number(),
+              openedAtUTC: z.string().describe("Bara de trigger, ISO UTC, ex. 2026-12-14T15:02"),
+            }),
+          )
+          .max(20)
+          .default([])
+          .describe("Tranzacții virtuale încă deschise, de verificat."),
+      },
+      annotations: { readOnlyHint: true },
+    },
+    ({ account, symbol, openTrades }) =>
+      safely(async () => {
+        const ref = await resolveAccount(account);
+        const [m1, m15, calendar] = await Promise.all([getCandles(ref, symbol, "1m", 1000), getCandles(ref, symbol, "15m", 600), loadCalendar()]);
+        const nowSec = Math.floor(Date.now() / 1000);
+        const result = evaluateAuction(m1, m15, nowSec);
+        const t = nowSec * 1000;
+        const news = calendar
+          ? calendar
+              .filter((e) => e.impact === "High" && e.country === "USD")
+              .filter((e) => Math.abs(new Date(e.date).getTime() - t) <= 5 * 60_000)
+              .map((e) => `${e.date} ${e.title}`)
+          : null;
+        if (result.signal && news?.length) {
+          result.noTradeReason = `Știre importantă USD în ±5 minute: ${news.join("; ")}`;
+          result.signal = null;
+        }
+        return {
+          symbol,
+          ...result,
+          newsBlackout: news ?? "calendar indisponibil",
+          virtualTrades: openTrades.map((v) => replayVirtual(m1, v, nowSec)),
+          params: AUCTION_DEFAULTS,
+          note: "Aproximare fără order flow real (fără bid/ask agresor, footprint, CVD, big trades). Nu e sfat financiar.",
+        };
+      }),
+  );
+
+  server.registerTool(
+    "get_f_events",
+    {
+      title: "Evenimentele robotului F (TradersInsightF)",
+      description:
+        "Ce a făcut robotul TradersInsightF din MT5 (strategia F-lite rulată continuu pe Mac): stări la fiecare 15 minute, tranzacții deschise și închise (virtuale sau reale), erori. Cele mai noi primele. Cu since (ISO UTC) primești doar ce a venit după acel moment.",
+      inputSchema: {
+        since: z.string().optional().describe("Ex. 2026-12-14T15:00:00Z"),
+        limit: z.number().int().min(1).max(500).default(100),
+      },
+      annotations: { readOnlyHint: true },
+    },
+    ({ since, limit }) =>
+      safely(async () => {
+        const events = await readFEvents(limit, since);
+        const lastStatus = events.find((e) => e.type === "status");
+        return {
+          count: events.length,
+          robotLastSeen: events[0]?.at ?? "niciun eveniment",
+          lastStatus: lastStatus ?? null,
+          events,
         };
       }),
   );
