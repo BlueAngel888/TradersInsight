@@ -81,6 +81,8 @@ export interface ClosedTrade {
   r: number | null;
   exitReason: string;
   strategy: StrategyLabel;
+  /** Comment of the opening order (strategy letters + symbol). */
+  comment?: string;
 }
 
 export function openTrades(positions: Position[], initialStops: Map<string, number> = new Map()): OpenTrade[] {
@@ -169,6 +171,7 @@ export function closedTrades(deals: Deal[], orders: HistoryOrder[]): ClosedTrade
       r: entry !== undefined ? rMultiple(side, entry, exit, o?.stopLoss) : null,
       exitReason: reason,
       strategy: strategyOf(comment),
+      comment: comment || undefined,
     });
   }
   return out.sort((a, b) => b.closedAt.localeCompare(a.closedAt));
