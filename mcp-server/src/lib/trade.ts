@@ -20,18 +20,54 @@ export interface TrailingStep {
   stopLoss: number;
 }
 
+/** Trailing plan in R (R = entry→SL distance). */
+export interface TrailParams {
+  /** Profit in R at which the stop goes to break-even. */
+  beAtR: number;
+  /** How far behind the best price the stop follows, in R. */
+  distR: number;
+  /** The stop moves in steps of this many R. */
+  stepR: number;
+}
+
+/** Current plan (Florin, 16.12): break-even at +0.5R, then 0.3R behind the best price in 0.1R steps. */
+export const TRAIL_DEFAULT: TrailParams = { beAtR: 0.5, distR: 0.3, stepR: 0.1 };
+/** Plan until 16.12, kept to compare results: break-even at +1R, then 1R behind in 0.5R steps. */
+export const TRAIL_OLD_1R: TrailParams = { beAtR: 1, distR: 1, stepR: 0.5 };
+
+/** Stop level in R reached once price has gone `mfeR` in favour; null = still the initial stop. */
+export function trailLockR(mfeR: number, p: TrailParams = TRAIL_DEFAULT): number | null {
+  if (!(mfeR >= p.beAtR - 1e-9)) return null;
+  const k = Math.floor(mfeR / p.stepR + 1e-9) * p.stepR;
+  if (k < p.beAtR + p.stepR - 1e-9) return 0; // the first step is exactly break-even
+  return Math.max(0, Math.round((k - p.distR) * 1e6) / 1e6);
+}
+
 /**
- * Stepped trailing stop in R (R = entry→SL distance): at +1R the stop goes to
- * break-even, then it follows 1R behind price every 0.5R until the target.
+ * Stepped trailing stop for the broker side (absolute prices): at +beAtR the
+ * stop goes to break-even, then it follows distR behind price every stepR
+ * until the target.
  */
-export function rTrailing(side: Side, entry: number, stopLoss: number, maxR = 3, digits = 5): TrailingStep[] {
+export function rTrailing(side: Side, entry: number, stopLoss: number, maxR = 3, digits = 5, p: TrailParams = TRAIL_DEFAULT): TrailingStep[] {
   const r = Math.abs(entry - stopLoss);
   const dir = side === "buy" ? 1 : -1;
   const steps: TrailingStep[] = [];
-  if (!(r > 0)) return steps;
-  for (let k = 1; k < maxR - 1e-9; k += 0.5)
-    steps.push({ threshold: round(entry + dir * k * r, digits), stopLoss: round(entry + dir * (k - 1) * r, digits) });
+  if (!(r > 0) || !(p.stepR > 0)) return steps;
+  let last = -1;
+  const first = Math.ceil(p.beAtR / p.stepR - 1e-9);
+  for (let i = first; i * p.stepR < maxR - 1e-9; i++) {
+    const k = Math.round(i * p.stepR * 1e6) / 1e6;
+    const lock = trailLockR(k, p);
+    if (lock === null || lock <= last) continue;
+    last = lock;
+    steps.push({ threshold: round(entry + dir * k * r, digits), stopLoss: round(entry + dir * lock * r, digits) });
+  }
   return steps;
+}
+
+export function describeTrail(p: TrailParams = TRAIL_DEFAULT): string {
+  const f = (x: number) => String(x).replace(".", ",");
+  return `la +${f(p.beAtR)}R SL la break-even, apoi SL urmează prețul la ${f(p.distR)}R în pași de ${f(p.stepR)}R`;
 }
 
 export interface MarketContext {
@@ -241,7 +277,7 @@ export function describeIntent(t: TradeIntent): string {
   switch (t.action) {
     case "open": {
       const kind = t.orderType === "market" ? "MARKET" : `${t.orderType.toUpperCase()} la ${t.entryPrice}`;
-      const trail = t.trailing?.length ? `, trailing: la ${t.trailing[0].threshold} SL → ${t.trailing[0].stopLoss} (break-even), apoi urmează prețul la 1R în pași de 0,5R` : "";
+      const trail = t.trailing?.length ? `, trailing: la ${t.trailing[0].threshold} SL → ${t.trailing[0].stopLoss} (break-even), apoi urmează prețul la ${TRAIL_DEFAULT.distR.toString().replace(".", ",")}R în pași de ${TRAIL_DEFAULT.stepR.toString().replace(".", ",")}R` : "";
       return `${t.side.toUpperCase()} ${t.volume} ${t.symbol} ${kind}, SL ${t.stopLoss ?? "—"}, TP ${t.takeProfit ?? "—"}${trail}`;
     }
     case "modify_position":

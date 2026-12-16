@@ -18,7 +18,7 @@
 //| Conturi prop (FundedNext etc.): doar cu AllowPropAccount=true.  |
 //+------------------------------------------------------------------+
 #property copyright "Traders Insight"
-#property version   "1.03"
+#property version   "1.04"
 #property description "Leagă MT5 direct de serverul Traders Insight (fără MetaApi)."
 
 #include <Trade\Trade.mqh>
@@ -29,12 +29,16 @@ input int    IdleSeconds  = 5;     // Cât de des întreabă serverul când nu a
 input bool   AllowTrading = true;  // false = doar citire, fără ordine
 input bool   AllowPropAccount = false; // true = permite și conturi prop (FundedNext etc.); verifică regulile firmei!
 input bool   AdoptOpenTrades = true; // pune trailing și pe pozițiile strategiilor deschise înainte (comentariu B, A, FL)
+input double TrailBeR    = 0.5;    // Trailing: la +atâția R, SL la break-even
+input double TrailDistR  = 0.3;    // Trailing: apoi SL la atâția R în urma celui mai bun preț
+input double TrailStepR  = 0.1;    // Trailing: SL se mută din atâția în atâția R
 
-#define VERSION        "1.03"
+#define VERSION        "1.04"
 #define FAST_MS        500         // ritmul cât timp vin cereri
 #define FAST_WINDOW_S  60          // cât ține ritmul rapid după ultima cerere
 #define HEARTBEAT_S    30
 #define TRAIL_FILE     "TradersInsight_trailing.txt"
+#define TRAIL_FORMAT   "#v2"       // planurile din fișier sunt deja după trailing-ul de 0,3R
 
 CTrade   g_trade;
 string   g_results     = "";       // răspunsuri JSON încă netrimise, separate prin virgulă
@@ -51,6 +55,7 @@ ulong    g_tTicket[];
 int      g_tSide[];
 string   g_tSteps[];
 int      g_tMiss[];
+bool     g_trailV2 = false;        // fișierul are deja planurile noi
 
 //+------------------------------------------------------------------+
 int OnInit()
@@ -68,6 +73,8 @@ int OnInit()
    g_trade.SetDeviationInPoints(30);
    g_trade.SetAsyncMode(false);
    LoadTrailing();
+   if(!g_trailV2)
+      MigrateTrailing();
    EventSetMillisecondTimer(FAST_MS);
    g_nextPollMs = 0;
    ShowStatus();
@@ -810,8 +817,84 @@ string TradeJson(string &err)
 
 //+------------------------------------------------------------------+
 //| Trailing stop: la fiecare prag atins, SL se mută la nivelul dat  |
-//| (la +1R break-even, apoi 1R în urma prețului, din 0,5R în 0,5R). |
+//| (implicit la +0,5R break-even, apoi 0,3R în urma prețului,       |
+//| din 0,1R în 0,1R; planul vine de la server la fiecare ordin).    |
 //+------------------------------------------------------------------+
+// Planul de trailing ca listă prag:SL, din intrare, SL inițial și TP (ca rTrailing de pe server).
+string BuildSteps(int side, double entry, double sl0, double tp, int digits)
+  {
+   double r = side > 0 ? entry - sl0 : sl0 - entry;
+   if(sl0 <= 0 || r <= 0 || TrailStepR <= 0)
+      return "";
+   double target = tp > 0 ? MathAbs(tp - entry) / r : 3;
+   string steps = "";
+   double last = -1;
+   for(int i = (int)MathCeil(TrailBeR / TrailStepR - 1e-9); i * TrailStepR < target - 1e-9; i++)
+     {
+      double k = i * TrailStepR;
+      double lock = k < TrailBeR + TrailStepR - 1e-9 ? 0 : MathMax(0, k - TrailDistR);
+      if(lock <= last + 1e-9)
+         continue;
+      last = lock;
+      if(steps != "")
+         steps += ",";
+      steps += DoubleToString(entry + side * k * r, digits) + ":" + DoubleToString(entry + side * lock * r, digits);
+     }
+   return steps;
+  }
+
+// SL-ul inițial al poziției: din ordinul care a deschis-o (trailing-ul mută SL-ul curent).
+double InitialSl(ulong posId, double fallback)
+  {
+   double sl0 = fallback;
+   if(HistorySelectByPosition(posId))
+      for(int k = 0; k < HistoryOrdersTotal(); k++)
+        {
+         ulong o = HistoryOrderGetTicket(k);
+         if(o == posId && HistoryOrderGetDouble(o, ORDER_SL) > 0)
+            sl0 = HistoryOrderGetDouble(o, ORDER_SL);
+        }
+   return sl0;
+  }
+
+// O singură dată, la prima pornire a v1.04: planurile vechi (1R) ale ordinelor și
+// pozițiilor deja urmărite sunt refăcute cu trailing-ul nou. SL-ul nu coboară niciodată.
+void MigrateTrailing()
+  {
+   for(int i = 0; i < ArraySize(g_tTicket); i++)
+     {
+      ulong id = g_tTicket[i];
+      int side = g_tSide[i];
+      string steps = "";
+      bool found = false;
+      for(int p = PositionsTotal() - 1; p >= 0 && !found; p--)
+        {
+         ulong t = PositionGetTicket(p);
+         if(t == 0 || (ulong)PositionGetInteger(POSITION_IDENTIFIER) != id)
+            continue;
+         found = true;
+         string sym = PositionGetString(POSITION_SYMBOL);
+         double entry = PositionGetDouble(POSITION_PRICE_OPEN);
+         double tp = PositionGetDouble(POSITION_TP);
+         double sl0 = InitialSl(id, PositionGetDouble(POSITION_SL));
+         steps = BuildSteps(side, entry, sl0, tp, (int)SymbolInfoInteger(sym, SYMBOL_DIGITS));
+        }
+      if(!found && OrderSelect(id))
+        {
+         found = true;
+         string sym = OrderGetString(ORDER_SYMBOL);
+         steps = BuildSteps(side, OrderGetDouble(ORDER_PRICE_OPEN), OrderGetDouble(ORDER_SL), OrderGetDouble(ORDER_TP), (int)SymbolInfoInteger(sym, SYMBOL_DIGITS));
+        }
+      if(steps != "")
+        {
+         g_tSteps[i] = steps;
+         PrintFormat("Traders Insight: trailing nou (BE +%.1fR, apoi %.1fR în urmă) pe #%I64u", TrailBeR, TrailDistR, id);
+        }
+     }
+   g_trailV2 = true;
+   SaveTrailing();
+  }
+
 void AddTrailing(ulong ticket, int side, string steps)
   {
    if(steps == "")
@@ -845,8 +928,7 @@ bool IsStrategyComment(string c)
   }
 
 // Pozițiile deschise înainte de robot (de ex. prin MetaApi) nu au plan de trailing.
-// Le facem unul din SL-ul inițial al ordinului care le-a deschis: la +1R break-even,
-// apoi 1R în urma prețului, din 0,5R în 0,5R, până la TP.
+// Le facem unul din SL-ul inițial al ordinului care le-a deschis (BuildSteps).
 void AdoptPositions()
   {
    for(int p = PositionsTotal() - 1; p >= 0; p--)
@@ -861,32 +943,15 @@ void AdoptPositions()
       int side = PositionGetInteger(POSITION_TYPE) == POSITION_TYPE_BUY ? 1 : -1;
       double entry = PositionGetDouble(POSITION_PRICE_OPEN);
       double tp = PositionGetDouble(POSITION_TP);
-      double sl0 = PositionGetDouble(POSITION_SL);
-      if(HistorySelectByPosition(id))
-         for(int k = 0; k < HistoryOrdersTotal(); k++)
-           {
-            ulong o = HistoryOrderGetTicket(k);
-            if(o == id && HistoryOrderGetDouble(o, ORDER_SL) > 0)
-               sl0 = HistoryOrderGetDouble(o, ORDER_SL);
-           }
+      double sl0 = InitialSl(id, PositionGetDouble(POSITION_SL));
       if(!PositionSelectByTicket(t))
          continue;
-      double r = side > 0 ? entry - sl0 : sl0 - entry;
-      if(sl0 <= 0 || r <= 0)
-         continue; // fără SL inițial pe pierdere nu știm cât e 1R
-      double target = tp > 0 ? MathAbs(tp - entry) / r : 3;
       int digits = (int)SymbolInfoInteger(sym, SYMBOL_DIGITS);
-      string steps = "";
-      for(double k = 1; k < target - 1e-9; k += 0.5)
-        {
-         if(steps != "")
-            steps += ",";
-         steps += DoubleToString(entry + side * k * r, digits) + ":" + DoubleToString(entry + side * (k - 1) * r, digits);
-        }
+      string steps = BuildSteps(side, entry, sl0, tp, digits);
       if(steps == "")
-         continue;
+         continue; // fără SL inițial pe pierdere nu știm cât e 1R
       AddTrailing(id, side, steps);
-      PrintFormat("Traders Insight: trailing activat pe %s #%I64u (SL inițial %s, 1R = %s)", sym, t, DoubleToString(sl0, digits), DoubleToString(r, digits));
+      PrintFormat("Traders Insight: trailing activat pe %s #%I64u (SL inițial %s)", sym, t, DoubleToString(sl0, digits));
      }
   }
 
@@ -963,6 +1028,8 @@ void SaveTrailing()
    int h = FileOpen(TRAIL_FILE, FILE_WRITE | FILE_TXT | FILE_ANSI);
    if(h == INVALID_HANDLE)
       return;
+   if(g_trailV2)
+      FileWriteString(h, TRAIL_FORMAT + "\n");
    for(int i = 0; i < ArraySize(g_tTicket); i++)
       FileWriteString(h, IntegerToString((long)g_tTicket[i]) + ";" + IntegerToString(g_tSide[i]) + ";" + g_tSteps[i] + "\n");
    FileClose(h);
@@ -974,6 +1041,7 @@ void LoadTrailing()
    ArrayResize(g_tSide, 0);
    ArrayResize(g_tSteps, 0);
    ArrayResize(g_tMiss, 0);
+   g_trailV2 = false;
    if(!FileIsExist(TRAIL_FILE))
       return;
    int h = FileOpen(TRAIL_FILE, FILE_READ | FILE_TXT | FILE_ANSI);
@@ -982,6 +1050,11 @@ void LoadTrailing()
    while(!FileIsEnding(h))
      {
       string line = FileReadString(h);
+      if(line == TRAIL_FORMAT)
+        {
+         g_trailV2 = true;
+         continue;
+        }
       string f[];
       if(StringSplit(line, ';', f) != 3)
          continue;

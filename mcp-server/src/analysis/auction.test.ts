@@ -168,15 +168,20 @@ describe("replayVirtual", () => {
     const m1 = [1, 2, 3].map((i) => bar(t0 + i * 60, 100, 100.1, 99.9, 100.05));
     expect(replayVirtual(m1, base, t0 + 600)).toMatchObject({ status: "scratch" });
   });
-  it("moves the stop to break-even after +1R and exits there", () => {
-    const m1 = [bar(t0 + 60, 100, 100.6, 99.9, 100.5), bar(t0 + 120, 100.5, 101.2, 100.4, 101.1), bar(t0 + 180, 101.1, 101.2, 98.9, 99.0)];
-    expect(replayVirtual(m1, base, t0 + 600)).toMatchObject({ status: "be", resultR: 0, originalStatus: "sl", originalR: -1 });
+  it("moves the stop to break-even at +0.5R and exits there", () => {
+    const m1 = [bar(t0 + 60, 100, 100.55, 99.9, 100.5), bar(t0 + 120, 100.5, 100.55, 98.9, 99.0)];
+    expect(replayVirtual(m1, base, t0 + 600)).toMatchObject({ status: "be", resultR: 0, originalStatus: "sl", originalR: -1, old1RStatus: "sl", old1R: -1 });
   });
-  it("trails 1R behind in 0.5R steps once +1.5R is reached", () => {
+  it("trails 0.3R behind and compares with the old 1R trailing", () => {
+    const m1 = [bar(t0 + 60, 100, 100.6, 99.9, 100.5), bar(t0 + 120, 100.5, 101.2, 100.4, 101.1), bar(t0 + 180, 101.1, 101.2, 98.9, 99.0)];
+    // new: +0.6R → stop +0.3R, +1.2R → stop +0.9R; old: +1.2R → break-even
+    expect(replayVirtual(m1, base, t0 + 600)).toMatchObject({ status: "trail", resultR: 0.9, old1RStatus: "be", old1R: 0, originalR: -1 });
+  });
+  it("trails 0.3R behind in 0.1R steps (old plan: 1R behind in 0.5R steps)", () => {
     const tp = { ...base, takeProfit: 105 };
     const m1 = [bar(t0 + 60, 100, 100.6, 99.9, 100.5), bar(t0 + 120, 100.5, 102.6, 100.4, 102.5), bar(t0 + 180, 102.5, 102.6, 101.0, 101.2)];
-    // best +2.6R → lock floor(2.6/0.5)*0.5 - 1 = 1.5R → exit 101.5
-    expect(replayVirtual(m1, tp, t0 + 600)).toMatchObject({ status: "trail", resultR: 1.5 });
+    // best +2.6R → new lock 2.6 - 0.3 = 2.3R; old lock floor(2.6/0.5)*0.5 - 1 = 1.5R
+    expect(replayVirtual(m1, tp, t0 + 600)).toMatchObject({ status: "trail", resultR: 2.3, old1RStatus: "trail", old1R: 1.5 });
   });
   it("stays open while bars are missing", () => {
     expect(replayVirtual([], base, t0 + 600).status).toBe("open");

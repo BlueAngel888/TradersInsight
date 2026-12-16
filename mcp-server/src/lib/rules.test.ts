@@ -111,19 +111,33 @@ describe("tick value fallback", async () => {
 });
 
 describe("stepped trailing stop", () => {
-  it("goes to break-even at +1R, then trails 1R behind every 0.5R up to the target", async () => {
+  it("goes to break-even at +0.5R, then trails 0.3R behind every 0.1R up to the target", async () => {
     const { rTrailing, tradeBody } = await import("./trade");
-    expect(rTrailing("buy", 3800, 3790, 3, 2)).toEqual([
+    const steps = rTrailing("buy", 3800, 3790, 1, 2);
+    expect(steps).toEqual([
+      { threshold: 3805, stopLoss: 3800 },
+      { threshold: 3806, stopLoss: 3803 },
+      { threshold: 3807, stopLoss: 3804 },
+      { threshold: 3808, stopLoss: 3805 },
+      { threshold: 3809, stopLoss: 3806 },
+    ]);
+    expect(rTrailing("buy", 3800, 3790, 3, 2)).toHaveLength(25);
+    expect(rTrailing("sell", 1.1, 1.101, 0.8, 5)).toEqual([
+      { threshold: 1.0995, stopLoss: 1.1 },
+      { threshold: 1.0994, stopLoss: 1.0997 },
+      { threshold: 1.0993, stopLoss: 1.0996 },
+    ]);
+    const body = tradeBody({ action: "open", symbol: "XAUUSD", side: "buy", orderType: "limit", volume: 1, entryPrice: 3800, stopLoss: 3790, takeProfit: 3830, trailing: steps }, "TE_x");
+    expect(body.trailingStopLoss).toEqual({ threshold: { thresholds: expect.any(Array), units: "ABSOLUTE_PRICE" } });
+  });
+
+  it("keeps the old 1R plan available for comparison", async () => {
+    const { rTrailing, TRAIL_OLD_1R } = await import("./trade");
+    expect(rTrailing("buy", 3800, 3790, 3, 2, TRAIL_OLD_1R)).toEqual([
       { threshold: 3810, stopLoss: 3800 },
       { threshold: 3815, stopLoss: 3805 },
       { threshold: 3820, stopLoss: 3810 },
       { threshold: 3825, stopLoss: 3815 },
     ]);
-    expect(rTrailing("sell", 1.1, 1.101, 2, 5)).toEqual([
-      { threshold: 1.099, stopLoss: 1.1 },
-      { threshold: 1.0985, stopLoss: 1.0995 },
-    ]);
-    const body = tradeBody({ action: "open", symbol: "XAUUSD", side: "buy", orderType: "limit", volume: 1, entryPrice: 3800, stopLoss: 3790, takeProfit: 3830, trailing: rTrailing("buy", 3800, 3790, 3, 2) }, "TE_x");
-    expect(body.trailingStopLoss).toEqual({ threshold: { thresholds: expect.any(Array), units: "ABSOLUTE_PRICE" } });
   });
 });

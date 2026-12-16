@@ -14,6 +14,7 @@ import {
   deployAccount,
   getCandles,
   getDeals,
+  getHistoryOrders,
   getOrders,
   getPositions,
   getPrice,
@@ -47,8 +48,13 @@ import {
   type TradeIntent,
   type TrailingStep,
   rTrailing,
+  describeTrail,
+  TRAIL_DEFAULT,
+  TRAIL_OLD_1R,
   maxVolumeFor,
 } from "./trade";
+import { replayTrail, strategyCode, timeframeFor } from "./trailcompare";
+import { closedTrades, openingOrders } from "./copytrade";
 
 const CONFIRM_TTL_MS = 10 * 60_000;
 
@@ -280,7 +286,7 @@ Reguli:
   1. Trend 4H și 1H în aceeași direcție.
   2. Doji care a luat lichiditatea pe 5m/10m/15m, urmat de o mișcare mare (scan_setups).
   3. Ordin limit la Fibonacci 0.768, SL dincolo de doji.
-  4. Un singur ordin cu TP la 1:3 și trailing stop (implicit în preview_trade): la +1R SL la break-even, apoi SL urmează prețul la 1R în pași de 0,5R. Minim 1:${MIN_REWARD_RATIO}.
+  4. Un singur ordin cu TP la 1:3 și trailing stop (implicit în preview_trade): ${describeTrail()}. Minim 1:${MIN_REWARD_RATIO}.
   5. Risc pe setup ${DEFAULT_RISK_PERCENT}% din cont. Stop pe zi la -1%.
   6. Tranzacții noi doar în sesiunea New York (implicit 08:30–11:30 ora New York) și nu cu 15 min înainte/după știri importante pe monedele simbolului.
   Serverul blochează în preview_trade ce încalcă 5–6; nu încerca să le ocolești.
@@ -552,7 +558,7 @@ export function buildServer(): McpServer {
         const now = new Date();
         const calendar = await loadCalendar();
         return {
-          strategy: `4H+1H${requireDaily ? "+D1" : ""} aliniat → doji pe ${timeframes.join("/")} → intrare la fib ${fibLevel}; TP 1:3 cu trailing de la +1R; risc ${DEFAULT_RISK_PERCENT}% pe setup`,
+          strategy: `4H+1H${requireDaily ? "+D1" : ""} aliniat → doji pe ${timeframes.join("/")} → intrare la fib ${fibLevel}; TP 1:3 cu trailing de la +${TRAIL_DEFAULT.beAtR}R; risc ${DEFAULT_RISK_PERCENT}% pe setup`,
           session: { window: sessionLabel(sc), openNow: inSession(sc, now) },
           highImpactNews24h: calendar ? Object.fromEntries(symbols.map((s) => [s, upcomingNews(calendar, s, now).map((e) => `${e.date} ${e.country} ${e.title}`)])) : "calendar indisponibil",
           results,
@@ -641,7 +647,7 @@ export function buildServer(): McpServer {
     positionId: z.string().optional().describe("Pentru modify_position / close_position."),
     orderId: z.string().optional().describe("Pentru modify_order / cancel_order."),
     comment: z.string().max(12).optional(),
-    trailing: z.boolean().default(true).describe("Pentru open: trailing stop pe serverul MetaApi. La +1R SL la break-even, apoi SL urmează prețul la 1R distanță, în pași de 0,5R, până la TP."),
+    trailing: z.boolean().default(true).describe(`Pentru open: trailing stop (robotul MT5 sau MetaApi): ${describeTrail()}, până la TP.`),
   };
 
   server.registerTool(
@@ -796,6 +802,95 @@ export function buildServer(): McpServer {
           robotLastSeen: events[0]?.at ?? "niciun eveniment",
           lastStatus: lastStatus ?? null,
           events,
+        };
+      }),
+  );
+
+  server.registerTool(
+    "compare_trailing",
+    {
+      title: "Comparație trailing: nou (0,3R) vs vechi (1R)",
+      description:
+        `Pentru tranzacțiile din ultimele N zile (închise și deschise), rezultatul real în R și ce ar fi ieșit cu trailing-ul vechi (BE la +1R, apoi 1R în urmă, pași 0,5R), cu cel nou (${describeTrail()}) și fără trailing. Reluare pe lumânări (1m dacă ajung, altfel 5m/15m/1h; stopul verificat înaintea TP-ului în aceeași bară, fără spread), deci e o estimare. Grupat pe strategie (literele de la începutul comentariului ordinului). Pentru jurnalul strategiilor.`,
+      inputSchema: {
+        account: accountArg,
+        days: z.number().int().min(1).max(30).default(1),
+        strategy: z.string().optional().describe("Doar o strategie, ex. N, B, LB, P."),
+      },
+      annotations: { readOnlyHint: true },
+    },
+    ({ account, days, strategy }) =>
+      safely(async () => {
+        const ctx = await accountContext(account);
+        const to = new Date();
+        const from = new Date(to.getTime() - days * 86_400_000);
+        const [deals, history, positions] = await Promise.all([
+          getDeals(ctx.ref, from, to),
+          getHistoryOrders(ctx.ref, new Date(from.getTime() - 7 * 86_400_000), to).catch(() => []),
+          getPositions(ctx.ref).catch(() => [] as Position[]),
+        ]);
+        const opening = openingOrders(history);
+        type Row = { positionId: string; symbol: string; side: "buy" | "sell"; entry: number; sl0: number; tp?: number; openedAt: string; closedAt?: string; actualR: number | null; comment?: string };
+        const rows: Row[] = [];
+        for (const t of closedTrades(deals, history))
+          if (t.entry !== undefined && t.stopLoss && t.openedAt)
+            rows.push({ positionId: t.positionId, symbol: t.symbol, side: t.side, entry: t.entry, sl0: t.stopLoss, tp: t.takeProfit, openedAt: t.openedAt, closedAt: t.closedAt, actualR: t.r, comment: t.comment });
+        for (const p of positions) {
+          const o = opening.get(p.id);
+          const sl0 = o?.stopLoss ?? p.stopLoss;
+          if (!sl0 || !p.time) continue;
+          const side = /SELL/.test(p.type) ? "sell" : "buy";
+          const risk = Math.abs(p.openPrice - sl0);
+          const cur = p.currentPrice;
+          rows.push({ positionId: p.id, symbol: p.symbol, side, entry: p.openPrice, sl0, tp: p.takeProfit ?? o?.takeProfit, openedAt: p.time, actualR: cur !== undefined && risk > 0 ? Math.round((((cur - p.openPrice) * (side === "buy" ? 1 : -1)) / risk) * 100) / 100 : null, comment: p.comment || o?.comment });
+        }
+        const wanted = rows.filter((r) => !strategy || strategyCode(r.comment) === strategy.toUpperCase()).filter((r) => strategyCode(r.comment) !== "TEST");
+        const nowSec = Math.floor(to.getTime() / 1000);
+        const bySymbol = new Map<string, Row[]>();
+        for (const r of wanted) bySymbol.set(r.symbol, [...(bySymbol.get(r.symbol) ?? []), r]);
+        const trades: Record<string, unknown>[] = [];
+        for (const [symbol, list] of bySymbol) {
+          const oldest = Math.min(...list.map((r) => Date.parse(r.openedAt) / 1000));
+          const tf = timeframeFor(oldest, nowSec);
+          const candles = tf ? await getCandles(ctx.ref, symbol, tf.tf, 1000).catch(() => []) : [];
+          for (const r of list) {
+            const openSec = Math.floor(Date.parse(r.openedAt) / 1000);
+            const t = { side: r.side, entry: r.entry, stopLoss: r.sl0, takeProfit: r.tp, openSec };
+            const sim = (p: Parameters<typeof replayTrail>[2]) => {
+              if (!candles.length || !tf) return null;
+              const o = replayTrail(candles, t, p, tf.barSec);
+              return { exit: o.exit, R: o.resultR, mfeR: o.mfeR };
+            };
+            trades.push({
+              strategy: strategyCode(r.comment),
+              comment: r.comment,
+              positionId: r.positionId,
+              symbol,
+              side: r.side,
+              openedAt: r.openedAt,
+              closedAt: r.closedAt ?? "încă deschisă",
+              actualR: r.actualR,
+              old1R: sim(TRAIL_OLD_1R),
+              new03R: sim(TRAIL_DEFAULT),
+              noTrailing: sim(null),
+              candles: tf ? tf.tf : "prea veche pentru lumânări",
+            });
+          }
+        }
+        const sum = (xs: (number | null | undefined)[]) => Math.round(xs.reduce<number>((s, x) => s + (x ?? 0), 0) * 100) / 100;
+        const byStrategy: Record<string, unknown> = {};
+        for (const code of [...new Set(trades.map((t) => t.strategy as string))]) {
+          const ts = trades.filter((t) => t.strategy === code);
+          const get = (k: string) => ts.map((t) => (t[k] as { R: number } | null)?.R);
+          byStrategy[code] = { trades: ts.length, actualR: sum(ts.map((t) => t.actualR as number | null)), old1R: sum(get("old1R")), new03R: sum(get("new03R")), noTrailing: sum(get("noTrailing")) };
+        }
+        return {
+          account: accountLabel(ctx),
+          period: `${from.toISOString()} → ${to.toISOString()}`,
+          rules: { new03R: describeTrail(), old1R: describeTrail(TRAIL_OLD_1R) },
+          byStrategy,
+          trades: trades.sort((a, b) => String(b.openedAt).localeCompare(String(a.openedAt))),
+          note: "Estimare pe lumânări (bid, fără spread/slippage); actualR e rezultatul real din istoric (pozițiile deschise: R curent).",
         };
       }),
   );

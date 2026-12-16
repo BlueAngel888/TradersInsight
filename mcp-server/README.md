@@ -62,7 +62,7 @@ le-ai confirmat. Toate uneltele și regulile de mai sus rămân la fel.
   Pe termen lung un VPS Windows ieftin e mai sigur.
 - Serverul ține cererile într-o bază Redis mică (Upstash, din Vercel → Storage).
   În repaus robotul întreabă la 5 secunde, adică o comandă Redis la fiecare întrebare.
-- Trailing stop-ul (break-even la +1R, apoi 1R în urma prețului) îl ține robotul în MT5.
+- Trailing stop-ul (break-even la +0,5R, apoi 0,3R în urma celui mai bun preț, în pași de 0,1R) îl ține robotul în MT5. Unealta `compare_trailing` arată, pe istoric, ce ar fi dat trailing-ul vechi de 1R.
 - Conturi prop (FundedNext etc.): robotul pornește pe ele doar cu `AllowPropAccount=true`. Cash și prop rămân doar-citire până pui login-ul în `TRADING_LOGINS`.
 - Același login în MetaApi și în robot: când robotul e online câștigă el, altfel MetaApi.
 
@@ -123,7 +123,7 @@ npm run build
 1. Trend 4H și 1H în aceeași direcție.
 2. Doji care a luat lichiditatea pe 5m/10m/15m, urmat de o mișcare mare.
 3. Ordin limit la Fibonacci 0.768, SL dincolo de doji.
-4. Un ordin cu TP la 1:3 și trailing stop ținut de MetaApi: la +1R SL la break-even, apoi SL urmează prețul la 1R distanță în pași de 0,5R. Minim 1:1.8.
+4. Un ordin cu TP la 1:3 și trailing stop (robotul MT5 sau MetaApi): la +0,5R SL la break-even, apoi SL urmează cel mai bun preț la 0,3R distanță în pași de 0,1R. Minim 1:1.8. (Până la 16.12: BE la +1R, apoi 1R în urmă, pași 0,5R.)
 5. Risc 0,5% pe setup, stop pe zi la -1% din cont.
 6. Tranzacții noi doar 08:30–11:30 ora New York, și nu cu 15 minute înainte/după știri importante
    pe monedele simbolului (calendar ForexFactory, verificat la fiecare preview).

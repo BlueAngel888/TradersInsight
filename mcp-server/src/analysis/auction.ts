@@ -15,7 +15,7 @@
 import type { Candle } from "./types";
 
 export const AUCTION_DEFAULTS = {
-  version: "F-lite v1.1",
+  version: "F-lite v1.2",
   timeZone: "America/New_York",
   rthStartMin: 9 * 60 + 30,
   rthEndMin: 16 * 60,
@@ -34,22 +34,32 @@ export const AUCTION_DEFAULTS = {
   scratchBars: 3, // exit flat if the trade has not worked within 3 bars
   scratchMinR: 0.25,
   maxRiskAtr15: 1.5, // skip if the stop is wider than 1.5 × ATR(14) on 15m
-  // v1.1 (Florin 14.12: trailing on all strategies): break-even at +1R, from
-  // +1.5R the stop trails 1R behind the best price in 0.5R steps; TP stays.
+  // v1.2 (Florin 16.12, all strategies): break-even at +0.5R, from +0.6R the
+  // stop trails 0.3R behind the best price in 0.1R steps; TP stays.
+  // (v1.1 of 14.12 was BE at +1R, then 1R behind in 0.5R steps: see OLD_TRAIL_1R.)
   trailing: true,
-  beAtR: 1,
-  trailFromR: 1.5,
-  trailDistR: 1,
-  trailStepR: 0.5,
+  beAtR: 0.5,
+  trailFromR: 0.6,
+  trailDistR: 0.3,
+  trailStepR: 0.1,
 } as const;
 
-export type AuctionParams = Omit<typeof AUCTION_DEFAULTS, "trailing"> & { trailing: boolean };
+/** The v1.1 trailing (until 16.12), replayed next to the current one for comparison. */
+export const OLD_TRAIL_1R = { beAtR: 1, trailFromR: 1.5, trailDistR: 1, trailStepR: 0.5 } as const;
+
+export type AuctionParams = Omit<typeof AUCTION_DEFAULTS, "trailing" | "beAtR" | "trailFromR" | "trailDistR" | "trailStepR"> & {
+  trailing: boolean;
+  beAtR: number;
+  trailFromR: number;
+  trailDistR: number;
+  trailStepR: number;
+};
 
 /** Stop level in R (relative to entry) given the best excursion so far; null = original stop. */
 export function trailLockR(mfeR: number, p: AuctionParams = AUCTION_DEFAULTS): number | null {
   if (!p.trailing || mfeR < p.beAtR) return null;
   if (mfeR < p.trailFromR) return 0;
-  return Math.max(0, Math.floor(mfeR / p.trailStepR) * p.trailStepR - p.trailDistR);
+  return Math.max(0, Math.round((Math.floor(mfeR / p.trailStepR + 1e-9) * p.trailStepR - p.trailDistR) * 1e6) / 1e6);
 }
 
 interface NyClock {
@@ -425,6 +435,9 @@ export interface VirtualOutcome {
   /** The same trade without trailing (v1 exits), for comparison. */
   originalR: number | null;
   originalStatus: string;
+  /** The same trade with the old 1R trailing (v1.1), for comparison. */
+  old1R: number | null;
+  old1RStatus: string;
   stopNow: number | null;
   maxFavorableR: number;
   maxAdverseR: number;
@@ -439,10 +452,11 @@ export interface VirtualOutcome {
 export function replayVirtual(m1: Candle[], t: VirtualTrade, nowSec: number, p: AuctionParams = AUCTION_DEFAULTS): VirtualOutcome {
   const main = replayOnce(m1, t, nowSec, p);
   const orig = p.trailing ? replayOnce(m1, t, nowSec, { ...p, trailing: false }) : main;
-  return { ...main, originalR: orig.resultR, originalStatus: orig.status };
+  const old = replayOnce(m1, t, nowSec, { ...p, ...OLD_TRAIL_1R, trailing: true });
+  return { ...main, originalR: orig.resultR, originalStatus: orig.status, old1R: old.resultR, old1RStatus: old.status };
 }
 
-function replayOnce(m1: Candle[], t: VirtualTrade, nowSec: number, p: AuctionParams): Omit<VirtualOutcome, "originalR" | "originalStatus"> {
+function replayOnce(m1: Candle[], t: VirtualTrade, nowSec: number, p: AuctionParams): Omit<VirtualOutcome, "originalR" | "originalStatus" | "old1R" | "old1RStatus"> {
   const open = Math.floor(new Date(t.openedAtUTC.length <= 16 ? `${t.openedAtUTC}Z` : t.openedAtUTC).getTime() / 1000);
   const risk = Math.abs(t.entry - t.stopLoss);
   const dir = t.side === "buy" ? 1 : -1;
