@@ -682,7 +682,10 @@ export function buildServer(): McpServer {
               const m = await marketContext(ctx, a.symbol);
               const entry = a.orderType === "market" ? (a.side === "buy" ? m.ask : m.bid) : a.entryPrice;
               const target = entry !== undefined && a.takeProfit !== undefined ? Math.abs(a.takeProfit - entry) / Math.abs(entry - a.stopLoss) : 3;
-              if (entry !== undefined) trailing = rTrailing(a.side, entry, a.stopLoss, target, m.digits);
+              const spec = await getSpecification(ctx.ref, a.symbol);
+              // Broker minimum stop distance (stops level in points) plus the current spread.
+              const minGap = (spec.stopsLevel ?? 0) * 10 ** -spec.digits + Math.max(0, m.ask - m.bid);
+              if (entry !== undefined) trailing = rTrailing(a.side, entry, a.stopLoss, target, m.digits, TRAIL_DEFAULT, minGap);
             }
             intent = { action: "open", symbol: a.symbol, side: a.side, orderType: a.orderType, volume, entryPrice: a.entryPrice, stopLoss: a.stopLoss, takeProfit: a.takeProfit, comment: a.comment, trailing };
             break;
