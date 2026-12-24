@@ -48,19 +48,27 @@ export function trailLockR(mfeR: number, p: TrailParams = TRAIL_DEFAULT): number
  * stop goes to break-even, then it follows distR behind price every stepR
  * until the target.
  */
-export function rTrailing(side: Side, entry: number, stopLoss: number, maxR = 3, digits = 5, p: TrailParams = TRAIL_DEFAULT): TrailingStep[] {
+export function rTrailing(side: Side, entry: number, stopLoss: number, maxR = 3, digits = 5, p: TrailParams = TRAIL_DEFAULT, minGap = 0): TrailingStep[] {
   const r = Math.abs(entry - stopLoss);
   const dir = side === "buy" ? 1 : -1;
   const steps: TrailingStep[] = [];
   if (!(r > 0) || !(p.stepR > 0)) return steps;
-  let last = -1;
+  // The broker refuses a stop closer to price than its stops level plus the
+  // spread. When distR·R is smaller than that (small-R stock trades), keep the
+  // stop minGap behind the threshold instead of sending steps that all fail.
+  const gapR = minGap > 0 ? minGap / r : 0;
+  let last: number | undefined;
   const first = Math.ceil(p.beAtR / p.stepR - 1e-9);
   for (let i = first; i * p.stepR < maxR - 1e-9; i++) {
     const k = Math.round(i * p.stepR * 1e6) / 1e6;
-    const lock = trailLockR(k, p);
-    if (lock === null || lock <= last) continue;
-    last = lock;
-    steps.push({ threshold: round(entry + dir * k * r, digits), stopLoss: round(entry + dir * lock * r, digits) });
+    let lock = trailLockR(k, p);
+    if (lock === null) continue;
+    if (k - lock < gapR) lock = k - gapR;
+    if (lock < 0) continue; // not far enough in profit to lock break-even yet
+    const sl = round(entry + dir * lock * r, digits);
+    if (last !== undefined && dir * (sl - last) <= 0) continue;
+    last = sl;
+    steps.push({ threshold: round(entry + dir * k * r, digits), stopLoss: sl });
   }
   return steps;
 }

@@ -131,6 +131,20 @@ describe("stepped trailing stop", () => {
     expect(body.trailingStopLoss).toEqual({ threshold: { thresholds: expect.any(Array), units: "ABSOLUTE_PRICE" } });
   });
 
+  it("keeps the stop at least the broker's minimum distance behind price on small-R trades", async () => {
+    const { rTrailing, TRAIL_DEFAULT } = await import("./trade");
+    // NVO 22.12: R = 0.10, stops level 5 points + 0.02 spread = 0.07 > 0.3R.
+    const steps = rTrailing("buy", 38.99, 38.89, 1, 2, TRAIL_DEFAULT, 0.07);
+    expect(steps).toEqual([
+      { threshold: 39.06, stopLoss: 38.99 },
+      { threshold: 39.07, stopLoss: 39 },
+      { threshold: 39.08, stopLoss: 39.01 },
+    ]);
+    for (const s of steps) expect(Math.round((s.threshold - s.stopLoss) * 100)).toBeGreaterThanOrEqual(7);
+    // A wide stop is unchanged by a small gap.
+    expect(rTrailing("buy", 3800, 3790, 1, 2, TRAIL_DEFAULT, 0.5)).toEqual(rTrailing("buy", 3800, 3790, 1, 2));
+  });
+
   it("keeps the old 1R plan available for comparison", async () => {
     const { rTrailing, TRAIL_OLD_1R } = await import("./trade");
     expect(rTrailing("buy", 3800, 3790, 3, 2, TRAIL_OLD_1R)).toEqual([
