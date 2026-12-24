@@ -824,24 +824,39 @@ string TradeJson(string &err)
 //| din 0,1R în 0,1R; planul vine de la server la fiecare ordin).    |
 //+------------------------------------------------------------------+
 // Planul de trailing ca listă prag:SL, din intrare, SL inițial și TP (ca rTrailing de pe server).
-string BuildSteps(int side, double entry, double sl0, double tp, int digits)
+string BuildSteps(int side, double entry, double sl0, double tp, int digits, string sym = "")
   {
    double r = side > 0 ? entry - sl0 : sl0 - entry;
    if(sl0 <= 0 || r <= 0 || TrailStepR <= 0)
       return "";
+   // Brokerul refuză un SL mai aproape de preț decât stops level + spread. Când 0,3R e
+   // mai mic (acțiuni cu R mic), SL-ul stă la această distanță minimă în urma pragului.
+   double gapR = 0;
+   if(sym != "")
+     {
+      double point = SymbolInfoDouble(sym, SYMBOL_POINT);
+      double gap = SymbolInfoInteger(sym, SYMBOL_TRADE_STOPS_LEVEL) * point
+                   + MathMax(0, SymbolInfoDouble(sym, SYMBOL_ASK) - SymbolInfoDouble(sym, SYMBOL_BID));
+      gapR = gap / r;
+     }
    double target = tp > 0 ? MathAbs(tp - entry) / r : 3;
    string steps = "";
-   double last = -1;
+   double last = -1e9;
    for(int i = (int)MathCeil(TrailBeR / TrailStepR - 1e-9); i * TrailStepR < target - 1e-9; i++)
      {
       double k = i * TrailStepR;
       double lock = k < TrailBeR + TrailStepR - 1e-9 ? 0 : MathMax(0, k - TrailDistR);
-      if(lock <= last + 1e-9)
+      if(k - lock < gapR)
+         lock = k - gapR;
+      if(lock < 0)
+         continue; // încă prea aproape pentru break-even
+      double sl = NormalizeDouble(entry + side * lock * r, digits);
+      if(side * (sl - last) <= 0 && last > -1e8)
          continue;
-      last = lock;
+      last = sl;
       if(steps != "")
          steps += ",";
-      steps += DoubleToString(entry + side * k * r, digits) + ":" + DoubleToString(entry + side * lock * r, digits);
+      steps += DoubleToString(entry + side * k * r, digits) + ":" + DoubleToString(sl, digits);
      }
    return steps;
   }
@@ -880,7 +895,7 @@ void MigrateTrailing()
          double entry = PositionGetDouble(POSITION_PRICE_OPEN);
          double tp = PositionGetDouble(POSITION_TP);
          double sl0 = InitialSl(id, PositionGetDouble(POSITION_SL));
-         steps = BuildSteps(side, entry, sl0, tp, (int)SymbolInfoInteger(sym, SYMBOL_DIGITS));
+         steps = BuildSteps(side, entry, sl0, tp, (int)SymbolInfoInteger(sym, SYMBOL_DIGITS), sym);
          if(steps != "")
             steps = ANCHOR + steps;
         }
@@ -888,7 +903,7 @@ void MigrateTrailing()
         {
          found = true;
          string sym = OrderGetString(ORDER_SYMBOL);
-         steps = BuildSteps(side, OrderGetDouble(ORDER_PRICE_OPEN), OrderGetDouble(ORDER_SL), OrderGetDouble(ORDER_TP), (int)SymbolInfoInteger(sym, SYMBOL_DIGITS));
+         steps = BuildSteps(side, OrderGetDouble(ORDER_PRICE_OPEN), OrderGetDouble(ORDER_SL), OrderGetDouble(ORDER_TP), (int)SymbolInfoInteger(sym, SYMBOL_DIGITS), sym);
         }
       if(steps != "")
         {
@@ -968,7 +983,7 @@ void AdoptPositions()
       if(!PositionSelectByTicket(t))
          continue;
       int digits = (int)SymbolInfoInteger(sym, SYMBOL_DIGITS);
-      string steps = BuildSteps(side, entry, sl0, tp, digits);
+      string steps = BuildSteps(side, entry, sl0, tp, digits, sym);
       if(steps == "")
          continue; // fără SL inițial pe pierdere nu știm cât e 1R
       AddTrailing(id, side, ANCHOR + steps);
@@ -989,7 +1004,7 @@ void ReplanAfterSlMove(ulong ticket, double sl, double tp)
    if(sl <= 0 || (side > 0 ? sl >= entry : sl <= entry))
       return;
    string sym = PositionGetString(POSITION_SYMBOL);
-   string steps = BuildSteps(side, entry, sl, tp, (int)SymbolInfoInteger(sym, SYMBOL_DIGITS));
+   string steps = BuildSteps(side, entry, sl, tp, (int)SymbolInfoInteger(sym, SYMBOL_DIGITS), sym);
    for(int i = 0; i < ArraySize(g_tTicket); i++)
       if(g_tTicket[i] == id)
         {
@@ -1050,7 +1065,7 @@ void ManageTrailing()
          double tp0 = PositionGetDouble(POSITION_TP);
          double sl0 = InitialSl(g_tTicket[i], PositionGetDouble(POSITION_SL));
          int dg = (int)SymbolInfoInteger(sym, SYMBOL_DIGITS);
-         string fresh = BuildSteps(side, entry, sl0, tp0, dg);
+         string fresh = BuildSteps(side, entry, sl0, tp0, dg, sym);
          g_tSteps[i] = ANCHOR + (fresh != "" ? fresh : g_tSteps[i]);
          SaveTrailing();
          PrintFormat("Traders Insight: trailing #%I64u refăcut din umplere %s (SL inițial %s)", g_tTicket[i], DoubleToString(entry, dg), DoubleToString(sl0, dg));
