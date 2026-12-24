@@ -33,6 +33,7 @@ describe("helpers", () => {
     expect(strategyCode("FLXAUUSD")).toBe("FL");
     expect(strategyCode("P1EURUSD")).toBe("P");
     expect(strategyCode("B12")).toBe("B");
+    expect(strategyCode("TE_T_0e98010f:WXAUUSD")).toBe("W");
     expect(strategyCode("")).toBe("MAN");
   });
   it("timeframe that still covers the trade", () => {

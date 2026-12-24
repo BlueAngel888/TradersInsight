@@ -18,7 +18,7 @@
 //| Conturi prop (FundedNext etc.): doar cu AllowPropAccount=true.  |
 //+------------------------------------------------------------------+
 #property copyright "Traders Insight"
-#property version   "1.04"
+#property version   "1.06"
 #property description "Leagă MT5 direct de serverul Traders Insight (fără MetaApi)."
 
 #include <Trade\Trade.mqh>
@@ -33,12 +33,13 @@ input double TrailBeR    = 0.5;    // Trailing: la +atâția R, SL la break-even
 input double TrailDistR  = 0.3;    // Trailing: apoi SL la atâția R în urma celui mai bun preț
 input double TrailStepR  = 0.1;    // Trailing: SL se mută din atâția în atâția R
 
-#define VERSION        "1.04"
+#define VERSION        "1.06"
 #define FAST_MS        500         // ritmul cât timp vin cereri
 #define FAST_WINDOW_S  60          // cât ține ritmul rapid după ultima cerere
 #define HEARTBEAT_S    30
 #define TRAIL_FILE     "TradersInsight_trailing.txt"
 #define TRAIL_FORMAT   "#v2"       // planurile din fișier sunt deja după trailing-ul de 0,3R
+#define ANCHOR         "@"         // plan refăcut din prețul real de umplere (nu din estimarea serverului)
 
 CTrade   g_trade;
 string   g_results     = "";       // răspunsuri JSON încă netrimise, separate prin virgulă
@@ -756,6 +757,8 @@ string TradeJson(string &err)
       double tp = HasArg("tp") ? ArgD("tp") : PositionGetDouble(POSITION_TP);
       sent = g_trade.PositionModify(ticket, sl, tp);
       positionId = IntegerToString((long)ticket);
+      if(sent && HasArg("sl"))
+         ReplanAfterSlMove(ticket, sl, tp);
      }
    else if(a == "omod")
      {
@@ -821,24 +824,39 @@ string TradeJson(string &err)
 //| din 0,1R în 0,1R; planul vine de la server la fiecare ordin).    |
 //+------------------------------------------------------------------+
 // Planul de trailing ca listă prag:SL, din intrare, SL inițial și TP (ca rTrailing de pe server).
-string BuildSteps(int side, double entry, double sl0, double tp, int digits)
+string BuildSteps(int side, double entry, double sl0, double tp, int digits, string sym = "")
   {
    double r = side > 0 ? entry - sl0 : sl0 - entry;
    if(sl0 <= 0 || r <= 0 || TrailStepR <= 0)
       return "";
+   // Brokerul refuză un SL mai aproape de preț decât stops level + spread. Când 0,3R e
+   // mai mic (acțiuni cu R mic), SL-ul stă la această distanță minimă în urma pragului.
+   double gapR = 0;
+   if(sym != "")
+     {
+      double point = SymbolInfoDouble(sym, SYMBOL_POINT);
+      double gap = SymbolInfoInteger(sym, SYMBOL_TRADE_STOPS_LEVEL) * point
+                   + MathMax(0, SymbolInfoDouble(sym, SYMBOL_ASK) - SymbolInfoDouble(sym, SYMBOL_BID));
+      gapR = gap / r;
+     }
    double target = tp > 0 ? MathAbs(tp - entry) / r : 3;
    string steps = "";
-   double last = -1;
+   double last = -1e9;
    for(int i = (int)MathCeil(TrailBeR / TrailStepR - 1e-9); i * TrailStepR < target - 1e-9; i++)
      {
       double k = i * TrailStepR;
       double lock = k < TrailBeR + TrailStepR - 1e-9 ? 0 : MathMax(0, k - TrailDistR);
-      if(lock <= last + 1e-9)
+      if(k - lock < gapR)
+         lock = k - gapR;
+      if(lock < 0)
+         continue; // încă prea aproape pentru break-even
+      double sl = NormalizeDouble(entry + side * lock * r, digits);
+      if(side * (sl - last) <= 0 && last > -1e8)
          continue;
-      last = lock;
+      last = sl;
       if(steps != "")
          steps += ",";
-      steps += DoubleToString(entry + side * k * r, digits) + ":" + DoubleToString(entry + side * lock * r, digits);
+      steps += DoubleToString(entry + side * k * r, digits) + ":" + DoubleToString(sl, digits);
      }
    return steps;
   }
@@ -877,13 +895,15 @@ void MigrateTrailing()
          double entry = PositionGetDouble(POSITION_PRICE_OPEN);
          double tp = PositionGetDouble(POSITION_TP);
          double sl0 = InitialSl(id, PositionGetDouble(POSITION_SL));
-         steps = BuildSteps(side, entry, sl0, tp, (int)SymbolInfoInteger(sym, SYMBOL_DIGITS));
+         steps = BuildSteps(side, entry, sl0, tp, (int)SymbolInfoInteger(sym, SYMBOL_DIGITS), sym);
+         if(steps != "")
+            steps = ANCHOR + steps;
         }
       if(!found && OrderSelect(id))
         {
          found = true;
          string sym = OrderGetString(ORDER_SYMBOL);
-         steps = BuildSteps(side, OrderGetDouble(ORDER_PRICE_OPEN), OrderGetDouble(ORDER_SL), OrderGetDouble(ORDER_TP), (int)SymbolInfoInteger(sym, SYMBOL_DIGITS));
+         steps = BuildSteps(side, OrderGetDouble(ORDER_PRICE_OPEN), OrderGetDouble(ORDER_SL), OrderGetDouble(ORDER_TP), (int)SymbolInfoInteger(sym, SYMBOL_DIGITS), sym);
         }
       if(steps != "")
         {
@@ -919,12 +939,28 @@ bool HasTrailing(ulong ticket)
    return false;
   }
 
+// Comentariile strategiilor încep cu literele lor (V, O, W, U, R, P, S, LB, N, T, FL, B, A).
+// Ordinele trimise prin MetaApi pot avea în față „TE_<id>:”. Pozițiile robotului F
+// („F” + număr) le gestionează robotul F, iar cele de test și cele manuale (fără comentariu) nu.
 bool IsStrategyComment(string c)
   {
    StringToUpper(c);
-   if(StringFind(c, "TEST") == 0)
+   int colon = StringFind(c, ":");
+   if(StringFind(c, "TE_") == 0 && colon > 0)
+      c = StringSubstr(c, colon + 1);
+   if(c == "" || StringFind(c, "TEST") == 0)
       return false;
-   return StringFind(c, "FL") == 0 || StringFind(c, "B") == 0 || StringFind(c, "A") == 0;
+   if(StringGetCharacter(c, 0) == 'F' && StringLen(c) > 1)
+     {
+      ushort c1 = StringGetCharacter(c, 1);
+      if(c1 >= '0' && c1 <= '9')
+         return false;
+     }
+   string codes[] = {"FL", "LB", "A", "B", "N", "O", "P", "R", "S", "T", "U", "V", "W"};
+   for(int i = 0; i < ArraySize(codes); i++)
+      if(StringFind(c, codes[i]) == 0)
+         return true;
+   return false;
   }
 
 // Pozițiile deschise înainte de robot (de ex. prin MetaApi) nu au plan de trailing.
@@ -947,12 +983,41 @@ void AdoptPositions()
       if(!PositionSelectByTicket(t))
          continue;
       int digits = (int)SymbolInfoInteger(sym, SYMBOL_DIGITS);
-      string steps = BuildSteps(side, entry, sl0, tp, digits);
+      string steps = BuildSteps(side, entry, sl0, tp, digits, sym);
       if(steps == "")
          continue; // fără SL inițial pe pierdere nu știm cât e 1R
-      AddTrailing(id, side, steps);
+      AddTrailing(id, side, ANCHOR + steps);
       PrintFormat("Traders Insight: trailing activat pe %s #%I64u (SL inițial %s)", sym, t, DoubleToString(sl0, digits));
      }
+  }
+
+// O strategie a mutat SL-ul unei poziții cu trailing. Dacă noul SL e tot pe partea de
+// pierdere (un risc nou, nu un profit blocat), planul se reface cu 1R = intrare→SL nou.
+// Un SL mutat în profit (break-even sau mai sus) nu schimbă planul.
+void ReplanAfterSlMove(ulong ticket, double sl, double tp)
+  {
+   if(!PositionSelectByTicket(ticket))
+      return;
+   ulong id = (ulong)PositionGetInteger(POSITION_IDENTIFIER);
+   int side = PositionGetInteger(POSITION_TYPE) == POSITION_TYPE_BUY ? 1 : -1;
+   double entry = PositionGetDouble(POSITION_PRICE_OPEN);
+   if(sl <= 0 || (side > 0 ? sl >= entry : sl <= entry))
+      return;
+   string sym = PositionGetString(POSITION_SYMBOL);
+   string steps = BuildSteps(side, entry, sl, tp, (int)SymbolInfoInteger(sym, SYMBOL_DIGITS), sym);
+   for(int i = 0; i < ArraySize(g_tTicket); i++)
+      if(g_tTicket[i] == id)
+        {
+         if(steps == "")
+            RemoveTrailing(i);
+         else
+           {
+            g_tSteps[i] = ANCHOR + steps;
+            SaveTrailing();
+           }
+         PrintFormat("Traders Insight: SL mutat pe #%I64u, trailing refăcut cu 1R = %s", id, DoubleToString(MathAbs(entry - sl), (int)SymbolInfoInteger(sym, SYMBOL_DIGITS)));
+         return;
+        }
   }
 
 void RemoveTrailing(int i)
@@ -992,14 +1057,32 @@ void ManageTrailing()
          continue;
       string sym = PositionGetString(POSITION_SYMBOL);
       int side = g_tSide[i];
+      // Prima dată când vedem poziția: planul de la server e făcut din prețul estimat la
+      // preview; îl refacem din prețul real de umplere și SL-ul inițial al ordinului.
+      if(StringFind(g_tSteps[i], ANCHOR) != 0)
+        {
+         double entry = PositionGetDouble(POSITION_PRICE_OPEN);
+         double tp0 = PositionGetDouble(POSITION_TP);
+         double sl0 = InitialSl(g_tTicket[i], PositionGetDouble(POSITION_SL));
+         int dg = (int)SymbolInfoInteger(sym, SYMBOL_DIGITS);
+         string fresh = BuildSteps(side, entry, sl0, tp0, dg, sym);
+         g_tSteps[i] = ANCHOR + (fresh != "" ? fresh : g_tSteps[i]);
+         SaveTrailing();
+         PrintFormat("Traders Insight: trailing #%I64u refăcut din umplere %s (SL inițial %s)", g_tTicket[i], DoubleToString(entry, dg), DoubleToString(sl0, dg));
+         if(!PositionSelectByTicket(pos))
+            continue;
+        }
       double price = side > 0 ? SymbolInfoDouble(sym, SYMBOL_BID) : SymbolInfoDouble(sym, SYMBOL_ASK);
       if(price <= 0)
          continue;
       double curSl = PositionGetDouble(POSITION_SL);
       double curTp = PositionGetDouble(POSITION_TP);
       double best = 0;
+      string plan = g_tSteps[i];
+      if(StringFind(plan, ANCHOR) == 0)
+         plan = StringSubstr(plan, StringLen(ANCHOR));
       string steps[];
-      int n = StringSplit(g_tSteps[i], ',', steps);
+      int n = StringSplit(plan, ',', steps);
       for(int k = 0; k < n; k++)
         {
          string pair[];
